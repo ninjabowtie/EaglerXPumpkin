@@ -610,6 +610,14 @@ impl Runtime {
             skins: SkinStore::default(),
         })
     }
+    /// Compute the total queued bytes across all connections' send queues.
+    fn current_memory(&self) -> usize {
+        self.connections
+            .iter()
+            .map(|c| c.client_out.len() + c.backend_out.len())
+            .sum()
+    }
+
     /// Queue a dynamic alert for connected Eagler clients that negotiated it.
     /// Returns recipients queued, not acknowledgements. Slow peers with full
     /// send queues are skipped; alerts are not stored for offline players.
@@ -673,7 +681,7 @@ impl Runtime {
                 self.stats.refused += 1;
                 debug!("refused connection from {peer}: max_connections reached");
             }
-            Ok((client, peer)) => {
+            Ok((client, peer)) => 'accept: {
                 if !self.ip_filter.allows(peer.ip()) {
                     self.stats.filtered += 1;
                     debug!("blocked connection from {peer} by IP policy");
@@ -681,6 +689,18 @@ impl Runtime {
                     self.stats.rate_limited += 1;
                     debug!("rate-limited connection from {peer}");
                 } else {
+                    if let Some(budget) = self.config.max_memory_bytes {
+                        if self.current_memory() > budget {
+                            self.stats.refused += 1;
+                            debug!(
+                                "refused connection from {peer}: global memory budget \
+                                 {budget} bytes exceeded (current {})",
+                                self.current_memory()
+                            );
+                            let _ = client.shutdown(Shutdown::Both);
+                            break 'accept;
+                        }
+                    }
                     match Connection::new(client, peer) {
                         Ok(connection) => {
                             self.stats.accepted += 1;

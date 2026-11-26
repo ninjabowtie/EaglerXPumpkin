@@ -46,6 +46,15 @@ pub struct Config {
     /// Optional 64x64 PNG data URI. None selects the embedded project icon.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub motd_icon: Option<String>,
+    /// Optional aggregate send-queue memory budget across all connections.
+    /// When set, new connections are refused once the running total of all
+    /// in-flight queued bytes exceeds this ceiling.  Two queued bytes streams
+    /// per connection (client_out + backend_out) plus per-message overhead
+    /// mean the theoretical maximum is roughly 2 × max_connections × 16 MiB.
+    /// The default is `None` (no global cap).  Set to 0 to enforce a hard
+    /// stop at zero bytes (effectively disables all queuing).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_memory_bytes: Option<usize>,
 }
 
 impl Default for Config {
@@ -79,6 +88,7 @@ impl Default for Config {
             motd_interval_ms: 250,
             motd_close_after_ms: 60_000,
             motd_icon: None,
+            max_memory_bytes: None,
         }
     }
 }
@@ -242,6 +252,19 @@ impl Config {
             }
             if (self.motd_close_after_ms as u64) < self.motd_interval_ms as u64 {
                 return Err("motd_close_after_ms must be at least motd_interval_ms".into());
+            }
+        }
+        // Optional global memory budget: when set, must cover at least one
+        // full-duplex connection at maximum queue depth (2 × 16 MiB).
+        if let Some(bytes) = self.max_memory_bytes {
+            const MIN_BUDGET: usize = 2 * 16 * 1024 * 1024;
+            if bytes > 0 && bytes < MIN_BUDGET {
+                return Err(format!(
+                    "max_memory_bytes must be zero or at least {} ({} MiB) \
+                     to accommodate a single full-duplex connection",
+                    MIN_BUDGET,
+                    MIN_BUDGET / 1024 / 1024
+                ));
             }
         }
         Ok(())
