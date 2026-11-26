@@ -212,7 +212,7 @@ pub fn upgrade_response(request: &[u8]) -> Result<Vec<u8>, HandshakeError> {
 // Frames
 // ---------------------------------------------------------------------------
 
-const MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
+const MAX_MESSAGE_SIZE: usize = 256 * 1024; // 256 KB per WebSocket message
 
 pub const OP_CONT: u8 = 0x0;
 pub const OP_TEXT: u8 = 0x1;

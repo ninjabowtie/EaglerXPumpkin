@@ -93,8 +93,10 @@ mod plugin {
         fn on_unload(&self, _context: Context) -> Result<(), String> {
             let running = self.running.lock().map_err(|e| e.to_string())?.take();
             if let Some(running) = running {
-                running.runtime.lock().map_err(|e| e.to_string())?.take();
+                // Cancel the scheduler task first so no more poll() calls can occur.
                 scheduler::cancel_task(running.task);
+                // Then drop the runtime, which stops the listener and closes connections.
+                running.runtime.lock().map_err(|e| e.to_string())?.take();
             }
             Ok(())
         }

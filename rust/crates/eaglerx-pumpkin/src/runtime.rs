@@ -12,6 +12,7 @@ const MAX_QUEUE: usize = 16 * 1024 * 1024;
 const IO_BUDGET: usize = 256 * 1024;
 const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
 const MAX_TRACKED_ADDRESSES: usize = 4096;
+const MAX_TUNNEL_FRAME: usize = 1024 * 1024; // 1 MB per tunnel binary frame
 
 /// Traffic resets only the inactivity timer; a partial handshake cannot extend
 /// its absolute deadline by dripping bytes. Raw relays and animated queries
@@ -285,7 +286,10 @@ impl Connection {
         self.backend_out
             .push(&std::mem::take(&mut self.session.backend_output))?;
         if self.session.closing {
-            self.close_ws(1000)?;
+            // When closing, a full send queue is tolerable — the TCP connection
+            // will be torn down regardless, so the client may not see the close
+            // frame.  We skip the error rather than failing the step.
+            let _ = self.close_ws(1000);
         }
         Ok(())
     }
@@ -358,7 +362,15 @@ impl Connection {
                     self.closing = Some(Instant::now());
                     break;
                 }
-                _ if self.tunnel => self.tunnel_message(message, cfg)?,
+                _ if self.tunnel => {
+                    if let Err(e) = self.tunnel_message(message, cfg) {
+                        self.session.fail(&e.to_string());
+                    }
+                    self.drain_session(cfg)?;
+                    if self.closing.is_some() {
+                        break;
+                    }
+                }
                 _ => {
                     if let Err(e) = self.session.client_message(message, cfg, online, skins) {
                         self.session.fail(&e);
@@ -380,6 +392,9 @@ impl Connection {
             if self.backend.is_none() {
                 return Err(io::Error::other("tunnel is not connected"));
             }
+            if message.payload.len() > MAX_TUNNEL_FRAME {
+                return Err(io::Error::other("tunnel binary frame exceeds maximum size"));
+            }
             return self.backend_out.push(&message.payload);
         }
         if message.opcode != OP_TEXT || message.payload.len() > 4096 {
@@ -392,7 +407,11 @@ impl Connection {
                 let host = control
                     .get("host")
                     .and_then(|v| v.as_str())
-                    .filter(|v| !v.is_empty() && v.len() <= 255)
+                    .filter(|v| {
+                        !v.is_empty()
+                            && v.len() <= 255
+                            && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+                    })
                     .ok_or_else(|| io::Error::other("invalid tunnel host"))?;
                 let port = control.get("port").and_then(|v| v.as_u64());
                 // This is a gateway for this server, never an arbitrary TCP proxy.
@@ -710,7 +729,9 @@ impl Runtime {
                              {budget} bytes exceeded (current {})",
                             self.current_memory()
                         );
-                        let _ = client.shutdown(Shutdown::Both);
+                        if client.shutdown(Shutdown::Both).is_err() {
+                            debug!("failed to shutdown budget-refused connection from {peer}");
+                        }
                         break 'accept;
                     }
                     match Connection::new(client, peer) {

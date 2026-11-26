@@ -579,6 +579,7 @@ impl Session {
         if payload.len() > 65536 {
             return Err("injected message too large".into());
         }
+        // Also cap the total decompressed game packets to prevent abuse.
         let body = &payload[1..];
         if body.first() == Some(&0xFF) {
             let mut r = Reader::new(&body[1..]);
@@ -586,10 +587,18 @@ impl Session {
             if !(0..=16).contains(&count) {
                 return Err("invalid injected packet count".into());
             }
+            // Track total injected payload size to prevent large batch abuse.
+            let mut total_payload: usize = 0;
             for _ in 0..count {
                 let len = r.int()?;
                 if len < 0 {
                     return Err("invalid injected packet length".into());
+                }
+                total_payload = total_payload
+                    .checked_add(len as usize)
+                    .ok_or_else(|| "injected packet batch total exceeds usize".to_string())?;
+                if total_payload > 65536 {
+                    return Err("injected packet batch total exceeds 64 KiB".into());
                 }
                 let packet = r.take(len as usize)?;
                 self.injected_packet(packet, store)?;

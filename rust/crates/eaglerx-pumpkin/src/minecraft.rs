@@ -187,6 +187,14 @@ fn decode_body(data: &[u8], compression: Option<usize>) -> Result<Vec<u8>> {
     if size < 0 || size as usize > MAX_PACKET || (size as usize) < threshold {
         return Err("invalid uncompressed length".into());
     }
+    // Bounds the decompressed size to at most 256× the compressed size,
+    // which catches compression-bomb payloads well before memory exhaustion.
+    let compressed_body = data.len() - offset;
+    if compressed_body > 0 && size as usize > compressed_body * 256 {
+        return Err(
+            "compressed packet would decompress to an unreasonable size".into(),
+        );
+    }
     let mut decoder = Decompress::new(true);
     let mut out = Vec::with_capacity(size as usize + 1);
     let status = decoder
@@ -366,5 +374,38 @@ mod tests {
         // Claimed decompressed size one (below compression threshold).
         codec.push(&[2, 1, 0]).unwrap();
         assert!(codec.next_packet().is_err());
+    }
+
+    #[test]
+    fn rejects_compression_bomb_ratios() {
+        // Build a legitimate small packet under the compression threshold,
+        // then rewire it to claim a huge uncompressed size. The outer check
+        // passes because 100_000 < MAX_PACKET (8 MiB). The compression-bomb
+        // check catches the unreasonable ratio
+        // (claimed 100 KiB >> compressed_body × 256 ≈ 20 KiB).
+        let codec = Codec {
+            compression: Some(256),
+            ..Codec::default()
+        };
+        let small: Vec<u8> = (0..64).map(|i| (i % 251) as u8).collect();
+        let wire = codec.encode(&small).unwrap();
+        let (_, header) = read_varint(&wire).unwrap().unwrap();
+        let compressed_body = &wire[header..];
+
+        // Rewire: keep the outer frame VarInt (so MAX_PACKET passes),
+        // but replace the 0-length marker with a huge claimed size.
+        let mut malicious = wire[..header].to_vec();
+        varint(&mut malicious, 100_000i32);
+        malicious.extend_from_slice(compressed_body);
+
+        let mut decoder = Codec {
+            compression: Some(256),
+            ..Codec::default()
+        };
+        decoder.push(&malicious).unwrap();
+        assert!(
+            decoder.next_packet().is_err(),
+            "should reject compression bomb ratio"
+        );
     }
 }

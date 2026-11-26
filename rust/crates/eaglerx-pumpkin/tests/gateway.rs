@@ -402,3 +402,47 @@ fn raw_tcp_half_close_preserves_trailing_backend_response() {
     stop.store(true, Ordering::SeqCst);
     driver.join().unwrap();
 }
+
+/// A tunnel binary frame sent without a connected backend is rejected and
+/// drops the connection.  A real oversized frame is tested at the WebSocket
+/// level (the 256 KB `MAX_MESSAGE_SIZE` check), and the compression-bomb
+/// ratio test covers zlib abuse — the gateway-level test here focuses on the
+/// "tunnel not connected" rejection path.
+#[test]
+fn tunnel_binary_without_backend_is_rejected() {
+    let config = Config {
+        max_connections: 16,
+        ..test_config()
+    };
+    let (port, stop, driver) = start_runtime(config);
+
+    let mut stream = upgrade(port);
+
+    // Send a tunnel binary frame without establishing a tunnel first.
+    // The gateway rejects it because `backend` is `None`.
+    let payload = vec![0x42; 4096];
+    send_frame(&mut stream, 2, &payload).unwrap();
+
+    // The gateway sends a binary disconnect packet (opcode 2) followed
+    // by a WS close frame (opcode 8).
+    let Some((opcode, _)) = recv_frame(&mut stream).expect("read") else {
+        panic!("expected binary disconnect packet");
+    };
+    assert_eq!(opcode, 2, "expected binary disconnect packet");
+    let Some((opcode, _)) = recv_frame(&mut stream).expect("read") else {
+        panic!("expected close frame");
+    };
+    assert_eq!(opcode, 8, "expected close frame");
+    assert!(
+        recv_frame(&mut stream).expect("read").is_none(),
+        "connection must be closed"
+    );
+
+    // The listener must still accept new connections afterwards.
+    let mut healthy = upgrade(port);
+    send_frame(&mut healthy, 1, b"Accept: MOTD").unwrap();
+    assert_eq!(recv_frame(&mut healthy).unwrap().unwrap().0, 1);
+
+    stop.store(true, Ordering::SeqCst);
+    driver.join().unwrap();
+}
