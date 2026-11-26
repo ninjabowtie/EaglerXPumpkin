@@ -1,8 +1,39 @@
+# EaglerXPumpkin Gateway Configuration
+# https://github.com/your-org/EaglerXPumpkin
+#
+# Two operational modes:
+
+# ─── Mode 1: Standalone (default) ─────────────────────────
+# Gateway listens on a separate port (8081). Java clients use 25565,
+# browser clients use 8081. Two ports needed.
+
 listen_port = 8081
 backend_port = 25565
 listen_address = "0.0.0.0"
 backend_address = "127.0.0.1"
 server_address = "localhost"
+# ─────────────────────────────────────────────────────────
+
+# ─── Mode 2: Single-Port (for hosts that only allow 1 port) ─
+# Set listen_port = 25565, set backend_port = 25575 (or any unused port).
+# The server's [networking.java] section must listen on backend_port
+# (e.g., address = "127.0.0.1:25575"). The gateway REPLACES the
+# server's 25565 listener, routing both Java and browser clients.
+#
+# For your Pumpkin server's pumpkin.toml:
+#   [networking.java]
+#   address = "127.0.0.1:25575"    ← matches backend_port
+#   encryption = false
+#   online_mode = false
+#
+# Result: Java clients connect to 25565, browser clients also connect
+# to 25565. Only one port exposed on the host.
+#
+# Example for single-port:
+#   listen_port = 25565
+#   backend_port = 25575
+# ─────────────────────────────────────────────────────────
+
 # Exact Minecraft protocol to accept when no range is configured.
 # 777 is Minecraft 26.3, the default standalone setup.
 minecraft_protocol = 777

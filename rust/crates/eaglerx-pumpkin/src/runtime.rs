@@ -689,17 +689,17 @@ impl Runtime {
                     self.stats.rate_limited += 1;
                     debug!("rate-limited connection from {peer}");
                 } else {
-                    if let Some(budget) = self.config.max_memory_bytes {
-                        if self.current_memory() > budget {
-                            self.stats.refused += 1;
-                            debug!(
-                                "refused connection from {peer}: global memory budget \
-                                 {budget} bytes exceeded (current {})",
-                                self.current_memory()
-                            );
-                            let _ = client.shutdown(Shutdown::Both);
-                            break 'accept;
-                        }
+                    if let Some(budget) = self.config.max_memory_bytes
+                        && self.current_memory() > budget
+                    {
+                        self.stats.refused += 1;
+                        debug!(
+                            "refused connection from {peer}: global memory budget \
+                             {budget} bytes exceeded (current {})",
+                            self.current_memory()
+                        );
+                        let _ = client.shutdown(Shutdown::Both);
+                        break 'accept;
                     }
                     match Connection::new(client, peer) {
                         Ok(connection) => {

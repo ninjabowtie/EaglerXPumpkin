@@ -28,10 +28,9 @@ pub fn register(context: &Context, runtime: Arc<Mutex<Option<Runtime>>>) -> Resu
         description: "Send dynamic notification badges to Eagler clients".into(),
         default: PermissionDefault::Op(PermissionLevel::Two),
         children: vec![],
-    }) {
-        if !e.to_lowercase().contains("already registered") {
-            return Err(format!("permission registration failed: {e}"));
-        }
+    }) && !e.to_lowercase().contains("already registered")
+    {
+        return Err(format!("permission registration failed: {e}"));
     }
     for (name, dismiss) in [("eaglernotify", false), ("eaglernotifyhide", true)] {
         let command = Command::new(

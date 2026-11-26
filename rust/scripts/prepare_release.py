@@ -4,7 +4,12 @@ import argparse
 import os
 from pathlib import Path
 import re
-import tomllib
+try:
+    import tomllib
+except ImportError:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tests'))
+    import _toml_compat as tomllib
 
 VERSION = re.compile(
     r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"

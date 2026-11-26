@@ -2,7 +2,12 @@
 import importlib.util
 from pathlib import Path
 import tempfile
-import tomllib
+try:
+    import tomllib
+except ImportError:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _toml_compat as tomllib
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "prepare_release.py"
@@ -47,7 +52,10 @@ class ReleaseTests(unittest.TestCase):
             manifest = tomllib.loads((root / "Cargo.toml").read_text())
             after = tomllib.loads((root / "Cargo.lock").read_text())
             self.assertEqual(manifest["workspace"]["package"]["version"], "2.3.4-beta.2")
-            for old, new in zip(before["package"], after["package"], strict=True):
+            pkgs_before = before["package"]
+            pkgs_after = after["package"]
+            assert len(pkgs_before) == len(pkgs_after), "package count changed"
+            for old, new in zip(pkgs_before, pkgs_after):
                 if old["name"] in ("eagler-ws", "eaglerx-pumpkin"):
                     self.assertEqual(new["version"], "2.3.4-beta.2")
                     new["version"] = old["version"]

@@ -478,3 +478,25 @@ capabilities it cannot provide.
 
 Eaglercraft voice chat (IVMP) is intentionally out of scope. Voice chat will be
 handled by a separate plugin selected by the project owner.
+
+## Single-Port Deployment (One-Port Mode)
+
+If your server host only allows one port to be exposed (typically 25565), configure the
+gateway to replace the server's listener entirely:
+
+1. Set the gateway's `listen_port` to 25565 (or whatever port the host exposes)
+2. Set the gateway's `backend_port` to an unused internal port (e.g., 25575)
+3. In your Pumpkin server's `pumpkin.toml`, set the Java listener to use the backend port:
+   ```toml
+   [networking.java]
+   address = "127.0.0.1:25575"
+   encryption = false
+   online_mode = false
+   ```
+
+The gateway then acts as the single entry point:
+- Java clients connect to 25565 → gateway routes to backend 25575
+- Browser clients connect to 25565 → gateway handles WebSocket/Eagler → routes to backend 25575
+- Only ONE port (25565) needs to be open on your server host
+
+See [`eagler.example.toml`](eagler.example.toml) for a full annotated config with mode examples.
