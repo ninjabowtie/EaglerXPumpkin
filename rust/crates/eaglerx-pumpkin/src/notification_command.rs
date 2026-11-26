@@ -19,12 +19,20 @@ use std::sync::{Arc, Mutex};
 const PERMISSION: &str = "eaglerx-pumpkin:command.notify";
 
 pub fn register(context: &Context, runtime: Arc<Mutex<Option<Runtime>>>) -> Result<(), String> {
-    context.register_permission(&Permission {
+    // Register the permission idempotently: if it is already registered from a
+    // previous load (plugin reload), ignore the error and proceed.  The host
+    // does not provide an explicit update or unregister API, so silently
+    // swallowing "already registered" is the only safe strategy.
+    if let Err(e) = context.register_permission(&Permission {
         node: PERMISSION.into(),
         description: "Send dynamic notification badges to Eagler clients".into(),
         default: PermissionDefault::Op(PermissionLevel::Two),
         children: vec![],
-    })?;
+    }) {
+        if !e.to_lowercase().contains("already registered") {
+            return Err(format!("permission registration failed: {e}"));
+        }
+    }
     for (name, dismiss) in [("eaglernotify", false), ("eaglernotifyhide", true)] {
         let command = Command::new(
             &[name.into()],
