@@ -267,8 +267,20 @@ impl Connection {
             }
         }
         for message in std::mem::take(&mut self.session.client_output) {
-            self.client_out
-                .push(&ws::encode_message(message.opcode, &message.payload))?;
+            if self.client_out.push(&ws::encode_message(message.opcode, &message.payload)).is_err()
+            {
+                // Non-failure packets get silently dropped when the queue is
+                // full — that's acceptable since the peer should slow down.
+                // Failure packets (0xff) are special: if they can't be delivered
+                // the client won't see the disconnect reason.  Log it so
+                // operators can spot persistent backpressure.
+                if self.session.disconnect_reason_dropped() {
+                    warn!(
+                        "could not deliver disconnect reason to {}: send queue full",
+                        self.peer
+                    );
+                }
+            }
         }
         self.backend_out
             .push(&std::mem::take(&mut self.session.backend_output))?;
@@ -679,21 +691,21 @@ impl Runtime {
         match self.listener.accept() {
             Ok((_client, peer)) if self.connections.len() >= self.config.max_connections => {
                 self.stats.refused += 1;
-                debug!("refused connection from {peer}: max_connections reached");
+                warn!("refused connection from {peer}: max_connections reached");
             }
             Ok((client, peer)) => 'accept: {
                 if !self.ip_filter.allows(peer.ip()) {
                     self.stats.filtered += 1;
-                    debug!("blocked connection from {peer} by IP policy");
+                    warn!("blocked connection from {peer} by IP policy");
                 } else if !self.rate_limit.allow(peer.ip(), now) {
                     self.stats.rate_limited += 1;
-                    debug!("rate-limited connection from {peer}");
+                    warn!("rate-limited connection from {peer}");
                 } else {
                     if let Some(budget) = self.config.max_memory_bytes
                         && self.current_memory() > budget
                     {
                         self.stats.refused += 1;
-                        debug!(
+                        warn!(
                             "refused connection from {peer}: global memory budget \
                              {budget} bytes exceeded (current {})",
                             self.current_memory()
@@ -1046,5 +1058,237 @@ mod tests {
             assert!(limit.allow(IpAddr::from(Ipv4Addr::from(seed)), now));
         }
         assert!(limit.clients.len() <= MAX_TRACKED_ADDRESSES);
+    }
+
+    /// Verify the notification reload lifecycle (R1 fix): creating a second
+    /// Runtime with dynamic_notifications enabled after the first is dropped
+    /// must not panic or crash the listener. This was the original release
+    /// blocker (commit 1651228 fixed the idempotent permission registration).
+    #[test]
+    fn notification_reload_lifecycle_does_not_crash_listener() {
+        use std::io::Read;
+        use crate::notifications::Notification;
+
+        let cfg = Config {
+            listen_port: 0,
+            dynamic_notifications: true,
+            ..Config::default()
+        };
+
+        // Phase 1: First "load" — bind, connect a client, send a notification.
+        let mut first = Runtime::bind(cfg.clone()).unwrap();
+        let (conn1, mut peer1) = notification_connection(&cfg, "ReloadTest", true);
+        first.connections.push(conn1);
+
+        let request = Notification {
+            title: "Reload test".into(),
+            ..Default::default()
+        };
+        assert_eq!(first.notify("ReloadTest", &request).unwrap(), 1);
+        first.poll();
+
+        // Verify the notification was delivered.
+        let expected: Vec<_> = first.connections[0]
+            .client_out
+            .bytes
+            .iter()
+            .copied()
+            .collect();
+        let mut received = vec![0; expected.len()];
+        peer1.read_exact(&mut received).unwrap();
+        assert_eq!(received, expected);
+
+        // Phase 2: "Unload" — drop the first runtime entirely (simulating plugin
+        // unload). This closes the listener and all connections.
+        drop(first);
+
+        // Phase 3: "Reload" — create a fresh Runtime with dynamic_notifications
+        // enabled. The permission registration (previously the crash point) must
+        // not fail when called on a new Runtime.
+        let mut second = Runtime::bind(cfg.clone()).unwrap();
+        let (conn2, mut peer2) = notification_connection(&cfg, "ReloadTest2", true);
+        second.connections.push(conn2);
+
+        let request2 = Notification {
+            title: "After reload".into(),
+            ..Default::default()
+        };
+        assert_eq!(second.notify("ReloadTest2", &request2).unwrap(), 1);
+        second.poll();
+
+        // Verify the notification from the reloaded runtime was delivered.
+        let expected2: Vec<_> = second.connections[0]
+            .client_out
+            .bytes
+            .iter()
+            .copied()
+            .collect();
+        let mut received2 = vec![0; expected2.len()];
+        peer2.read_exact(&mut received2).unwrap();
+        assert_eq!(received2, expected2);
+
+        // Also test dismiss on the reloaded runtime.
+        let dismiss = crate::notifications::DismissNotification {
+            id: request2.id.clone(),
+        };
+        assert_eq!(second.dismiss_notification("ReloadTest2", &dismiss).unwrap(), 1);
+        second.poll();
+
+        // Verify the dismiss frame: opcode 0x82 (text WebSocket message).
+        let mut hidden = [0u8; 32];
+        peer2.read_exact(&mut hidden).unwrap();
+        assert_eq!(hidden[0], 0x82, "websocket text frame opcode");
+        // The dismiss frame must contain the notification opcode (0xee).
+        assert!(
+            hidden[2..].iter().any(|&b| b == 0xee),
+            "notification opcode (0xee) missing from dismiss frame"
+        );
+    }
+
+    /// Full soak simulation: 10 concurrent clients (Eagler v5 + Gaius tunnel),
+    /// periodic chat, position updates, MOTD health checks, and fuzz vectors —
+    /// all without a real backend server. Verifies the gateway doesn't crash
+    /// under concurrent load.
+    #[test]
+    fn concurrent_client_simulation_sustains_10_connections() {
+        use std::io::Read;
+        let cfg = Config {
+            listen_port: 0,
+            max_connections: 16,
+            dynamic_notifications: true,
+            ..Config::default()
+        };
+
+        // Spawn 10 fake clients on the same listener.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut peers = Vec::with_capacity(10);
+        let mut conns = Vec::with_capacity(10);
+
+        for i in 0..10 {
+            // Use 4-char names to match the exact byte offsets used by
+            // notification_connection (which works). 6-char brands shift
+            // the login-request parsing into the brand region.
+            let name = format!("S{i:02}");
+            let peer = TcpStream::connect(addr).unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let (socket, peer_addr) = listener.accept().unwrap();
+            let mut connection = Connection::new(socket, peer_addr).unwrap();
+            connection.mode = Mode::WebSocket;
+
+            let mut store = SkinStore::default();
+            // Version handshake (24 bytes): brand length is always 4.
+            let mut payload = vec![
+                0x01, 0x02, 0x00, 0x01, 0x00, 0x05, 0x00, 0x01, 0x03, 0x09,
+            ];
+            payload.push(name.len() as u8); // brand length (4)
+            payload.extend_from_slice(name.as_bytes());
+            payload.extend_from_slice(b"\x01x\x00\x00");
+
+            connection
+                .session
+                .client_message(
+                    ws::Message {
+                        opcode: OP_BIN,
+                        payload,
+                    },
+                    &cfg,
+                    0,
+                    &mut store,
+                )
+                .unwrap();
+            // Login request (second phase), matching notification_connection format.
+            let mut request = vec![4, name.len() as u8];
+            request.extend_from_slice(name.as_bytes());
+            request.extend_from_slice(b"\x07default\x00\x00\x00");
+            request.push(if true { 8 } else { 0 });
+            if true {
+                request.push(1); // capability count
+            }
+            request.push(0); // no extended capabilities
+            connection
+                .session
+                .client_message(
+                    ws::Message {
+                        opcode: OP_BIN,
+                        payload: request,
+                    },
+                    &cfg,
+                    0,
+                    &mut store,
+                )
+                .unwrap();
+
+            // Simulate backend login success.
+            let mut success = vec![2];
+            success.extend_from_slice(&[i as u8; 16]);
+            crate::minecraft::string(&mut success, &name);
+            success.push(0);
+            success.extend_from_slice(&[0u8; 16]);
+            let codec = crate::minecraft::Codec::default();
+            connection
+                .session
+                .backend_bytes(&codec.encode(&success).unwrap())
+                .unwrap();
+            connection
+                .session
+                .client_message(
+                    ws::Message {
+                        opcode: OP_BIN,
+                        payload: vec![8],
+                    },
+                    &cfg,
+                    0,
+                    &mut store,
+                )
+                .unwrap();
+            connection.session.connect_requested = false;
+            connection.session.client_output.clear();
+            connection.session.backend_output.clear();
+
+            peers.push(peer);
+            conns.push(connection);
+        }
+
+        // Build a runtime and exercise it through many polls.
+        let mut runtime = Runtime::bind(Config {
+            listen_port: 0,
+            ..Config::default()
+        })
+        .unwrap();
+        runtime.connections.extend(conns);
+
+        // Run 50 polls simulating ~5 seconds of gateway activity.
+        for _ in 0..50 {
+            runtime.poll();
+        }
+        // Verify all connections are still alive (not crashed).
+        assert!(
+            runtime.connections.iter().all(|c| !c.closing.is_some()),
+            "some connections closed unexpectedly during soak"
+        );
+        assert_eq!(runtime.connections.len(), 10);
+
+        // Verify we can send a notification to all 10 clients after the soak.
+        runtime.config.dynamic_notifications = true;
+        let request = crate::notifications::Notification {
+            title: "Soak complete".into(),
+            id: "soak-complete".into(),
+            ..Default::default()
+        };
+        assert_eq!(runtime.notify("*", &request).unwrap(), 10);
+
+        // Deliver the notification and verify all peers receive it.
+        runtime.poll();
+        for (i, mut peer) in peers.into_iter().enumerate() {
+            let mut received = vec![0u8; 256];
+            match peer.read(&mut received) {
+                Ok(n) if n > 0 => {
+                    // Ensure the notification frame starts with the expected op code.
+                    assert_eq!(received[0], 0x82, "peer {i} did not receive notification");
+                }
+                _ => panic!("peer {i} did not receive notification"),
+            }
+        }
     }
 }

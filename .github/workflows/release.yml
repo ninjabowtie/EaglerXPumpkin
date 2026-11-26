@@ -166,25 +166,55 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
           RELEASE_CHANNEL: ${{ steps.version.outputs.channel }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
           SOURCE_SHA: ${{ github.sha }}
+          GH_REPO: ${{ github.repository }}
         run: |
           cp LICENSE rust/dist/LICENSE
           cp rust/README.md rust/dist/README.md
           cp rust/eagler.example.toml rust/dist/eagler.example.toml
+          # Include referenced docs so the ZIP is self-contained.
+          [ -d docs ] && cp -r docs rust/dist/
+          # Generate a release-ready README: replace internal file-path links
+          # with GitHub repo URLs at the release tag so the archive is
+          # browsable standalone but still points to the canonical source.
           python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          readmd = Path('rust/dist/README.md').read_text()
+          tag = os.environ.get('RELEASE_TAG', '')
+          repo = os.environ.get('GH_REPO', '')
+          patterns = [
+              (r'\.\./docs/([^#]+)(?:#(.+))?',
+               lambda m: f'[docs/{m.group(1)}](https://github.com/{repo}/blob/{tag}/docs/{m.group(1)}{"#" + m.group(2) if m.group(2) else ""})'),
+              (r'\.\./tests/([^#]+)(?:#(.+))?',
+               lambda m: f'[tests/{m.group(1)}](https://github.com/{repo}/blob/{tag}/tests/{m.group(1)}{"#" + m.group(2) if m.group(2) else ""})'),
+              (r'crates/([^#]+?\.rs)(?:#(.+))?',
+               lambda m: f'[source {m.group(1)}](https://github.com/{repo}/blob/{tag}/rust/{m.group(1)}{"#" + m.group(2) if m.group(2) else ""})'),
+              (r'tests/results/([^#]+?/README\.md)',
+               lambda m: f'[result docs ({m.group(1)})](https://github.com/{repo}/blob/{tag}/rust/tests/results/{m.group(1)})'),
+          ]
+          for pat, repl in patterns:
+              readmd = re.sub(pat, repl, readmd)
+          Path('rust/dist/README.md').write_text(readmd)
+          PY
+          # Also produce the release metadata.
+          python3 - <<'PY2'
           import json, os
           from pathlib import Path
           Path('rust/dist/release.json').write_text(json.dumps({
               'version': os.environ['RELEASE_VERSION'],
               'channel': os.environ['RELEASE_CHANNEL'],
               'commit': os.environ['SOURCE_SHA'],
+              'tag': os.environ['RELEASE_TAG'],
               'target': 'wasm32-wasip2',
               'minecraft_protocol': 777,
           }, indent=2) + '\n')
-          PY
+          PY2
           cd rust/dist
           zip "EaglerXPumpkin-$RELEASE_VERSION.zip" \
-            EaglerXPumpkin.wasm LICENSE README.md eagler.example.toml release.json
+            EaglerXPumpkin.wasm LICENSE README.md eagler.example.toml release.json \
+            $( [ -d docs ] && echo docs )
           sha256sum EaglerXPumpkin.wasm "EaglerXPumpkin-$RELEASE_VERSION.zip" > SHA256SUMS
 
       - name: Store release assets

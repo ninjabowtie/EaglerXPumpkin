@@ -57,7 +57,9 @@ impl<'a> Reader<'a> {
         Ok(self.take(1)?[0])
     }
     pub fn short(&mut self) -> Result<u16> {
-        Ok(u16::from_be_bytes(self.take(2)?.try_into().unwrap()))
+        Ok(u16::from_be_bytes(
+            self.take(2)?.try_into().expect("Reader::short needs exactly 2 bytes"),
+        ))
     }
     pub fn int(&mut self) -> Result<i32> {
         let (value, len) = read_varint(self.bytes)?.ok_or("truncated VarInt")?;
@@ -77,7 +79,7 @@ impl<'a> Reader<'a> {
         if !value.is_ascii() {
             return Err("non-ASCII handshake field".into());
         }
-        Ok(String::from_utf8(value.to_vec()).unwrap())
+        Ok(String::from_utf8(value.to_vec()).expect("ASCII bytes are valid UTF-8"))
     }
     pub fn end(&self) -> Result<()> {
         if self.bytes.is_empty() {
@@ -138,23 +140,32 @@ impl Codec {
             framed.extend_from_slice(packet);
             return Ok(framed);
         };
-        let mut data = Vec::new();
         if packet.len() >= threshold {
-            varint(&mut data, packet.len() as i32);
             let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
             encoder.write_all(packet).map_err(|e| e.to_string())?;
-            data.extend(encoder.finish().map_err(|e| e.to_string())?);
+            let compressed = encoder.finish().map_err(|e| e.to_string())?;
+            let mut data = Vec::with_capacity(compressed.len() + 5);
+            varint(&mut data, packet.len() as i32);
+            data.extend(compressed);
+            if data.len() > MAX_PACKET {
+                return Err("encoded Minecraft packet exceeds wire size limit".into());
+            }
+            let mut framed = Vec::with_capacity(data.len() + 5);
+            varint(&mut framed, data.len() as i32);
+            framed.extend(data);
+            Ok(framed)
         } else {
+            let mut data = Vec::with_capacity(packet.len() + 5);
             data.push(0);
             data.extend_from_slice(packet);
+            if data.len() > MAX_PACKET {
+                return Err("encoded Minecraft packet exceeds wire size limit".into());
+            }
+            let mut framed = Vec::with_capacity(data.len() + 5);
+            varint(&mut framed, data.len() as i32);
+            framed.extend(data);
+            Ok(framed)
         }
-        if data.len() > MAX_PACKET {
-            return Err("encoded Minecraft packet exceeds wire size limit".into());
-        }
-        let mut framed = Vec::with_capacity(data.len() + 5);
-        varint(&mut framed, data.len() as i32);
-        framed.extend(data);
-        Ok(framed)
     }
 }
 
@@ -170,6 +181,7 @@ fn decode_body(data: &[u8], compression: Option<usize>) -> Result<Vec<u8>> {
         if data.len() == offset || data.len() - offset >= threshold {
             return Err("empty or above-threshold uncompressed packet".into());
         }
+        // Uncompressed packet — copy only the body portion, skip the VarInt header.
         return Ok(data[offset..].to_vec());
     }
     if size < 0 || size as usize > MAX_PACKET || (size as usize) < threshold {

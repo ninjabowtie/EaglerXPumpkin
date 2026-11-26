@@ -316,6 +316,14 @@ impl Session {
         self.send(packet);
         self.closing = true;
     }
+    /// Returns true if this session was failed but the disconnect reason was
+    /// not yet delivered (the client may not see the reason if the send queue
+    /// was full).
+    pub fn disconnect_reason_dropped(&self) -> bool {
+        self.closing
+            && self.stage != Stage::Play
+            && self.client_output.iter().any(|m| m.payload.first() == Some(&0xff))
+    }
 
     pub fn client_message(
         &mut self,
@@ -597,10 +605,11 @@ impl Session {
         let mut r = Reader::new(packet);
         let id = r.int()?;
         if !(0x01..=0x03).contains(&id) {
-            return Ok(()); // unsupported injected message: drop it
+            tracing::debug!("dropped unsupported injected message id {id:#x}");
+            return Ok(());
         }
         let request_id = r.int()?;
-        let uuid: [u8; 16] = r.take(16)?.try_into().unwrap();
+        let uuid: [u8; 16] = r.take(16)?.try_into().expect("injected message always carries a 16-byte UUID");
         r.end()?;
         let response = match id {
             0x01 => store.skin_response(&uuid, request_id),

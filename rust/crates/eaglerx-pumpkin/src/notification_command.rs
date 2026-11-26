@@ -15,8 +15,11 @@ use pumpkin_plugin_api::{
     text::TextComponent,
 };
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const PERMISSION: &str = "eaglerx-pumpkin:command.notify";
+const NOTIFY_RATE_LIMIT: u32 = 10; // max notifications per operator per minute
+const NOTIFY_RATE_WINDOW: Duration = Duration::from_secs(60);
 
 pub fn register(context: &Context, runtime: Arc<Mutex<Option<Runtime>>>) -> Result<(), String> {
     // Register the permission idempotently: if it is already registered from a
@@ -39,11 +42,11 @@ pub fn register(context: &Context, runtime: Arc<Mutex<Option<Runtime>>>) -> Resu
         );
         let make_json = |broadcast| {
             CommandNode::argument("notification", &ArgumentType::String(StringType::Greedy))
-                .execute(Handler {
-                    runtime: Arc::clone(&runtime),
+                .execute(make_handler(
+                    Arc::clone(&runtime),
                     dismiss,
                     broadcast,
-                })
+                ))
         };
         let broadcast = CommandNode::literal("*").then(make_json(true));
         let target = CommandNode::argument("target", &ArgumentType::String(StringType::SingleWord))
@@ -54,10 +57,50 @@ pub fn register(context: &Context, runtime: Arc<Mutex<Option<Runtime>>>) -> Resu
     Ok(())
 }
 
+/// Per-operator notification rate limiter. Tracks the count of recent sends
+/// and an approximate expiration for the oldest slot, pruned periodically.
+struct NotifyRate {
+    limit: u32,
+    slots: Vec<Instant>,
+}
+
+impl NotifyRate {
+    fn new(limit: u32) -> Self {
+        Self { limit, slots: Vec::new() }
+    }
+
+    /// Returns true if the send is allowed, false if rate-limited.
+    fn allow(&mut self, now: Instant) -> bool {
+        // Drop expired slots.
+        while self.slots.first().is_some_and(|&t| now.duration_since(t) >= NOTIFY_RATE_WINDOW) {
+            self.slots.remove(0);
+        }
+        if self.slots.len() >= self.limit as usize {
+            return false;
+        }
+        self.slots.push(now);
+        true
+    }
+}
+
 struct Handler {
     broadcast: bool,
     dismiss: bool,
     runtime: Arc<Mutex<Option<Runtime>>>,
+    rate_limit: Arc<Mutex<Option<NotifyRate>>>,
+}
+
+fn make_handler(
+    runtime: Arc<Mutex<Option<Runtime>>>,
+    dismiss: bool,
+    broadcast: bool,
+) -> Handler {
+    Handler {
+        runtime,
+        dismiss,
+        broadcast,
+        rate_limit: Arc::new(Mutex::new(Some(NotifyRate::new(NOTIFY_RATE_LIMIT)))),
+    }
 }
 
 fn failure(message: &str) -> CommandError {
@@ -73,6 +116,19 @@ impl CommandHandler for Handler {
     ) -> Result<i32, CommandError> {
         if !sender.has_permission(&server, PERMISSION) {
             return Err(CommandError::PermissionDenied);
+        }
+        // Check per-operator rate limit before processing.
+        {
+            let mut rate = self
+                .rate_limit
+                .lock()
+                .map_err(|_| failure("Gateway lock unavailable"))?;
+            let rate = rate.as_mut().ok_or_else(|| failure("rate limiter unavailable"))?;
+            if !rate.allow(Instant::now()) {
+                return Err(failure(
+                    "Notification command rate-limited (max 10 per minute)",
+                ));
+            }
         }
         let target = if self.broadcast {
             "*".into()

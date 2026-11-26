@@ -141,8 +141,8 @@ fn custom_model(raw: u8) -> u8 {
 }
 
 fn fallback_preset(uuid: &[u8; 16]) -> i32 {
-    let most = u64::from_be_bytes(uuid[..8].try_into().unwrap());
-    let least = u64::from_be_bytes(uuid[8..].try_into().unwrap());
+    let most = u64::from_be_bytes(uuid[..8].try_into().expect("UUID slice is always 8 bytes"));
+    let least = u64::from_be_bytes(uuid[8..].try_into().expect("UUID slice is always 8 bytes"));
     let mixed = most ^ least;
     (((mixed as u32) ^ ((mixed >> 32) as u32)) & 1) as i32
 }
