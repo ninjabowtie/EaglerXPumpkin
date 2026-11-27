@@ -279,11 +279,11 @@ impl Session {
         let frame = anim.frame;
         self.send_motd(cfg, online, frame);
     }
-pub fn uuid(&self) -> [u8; 16] {
+    pub fn uuid(&self) -> [u8; 16] {
         self.uuid
     }
 
-    /// Returns the logged-in username, or None if not yet authenticated.
+    /// Returns the backend username, which is empty before login.
     pub fn username(&self) -> &str {
         &self.username
     }
@@ -326,15 +326,6 @@ pub fn uuid(&self) -> [u8; 16] {
         self.send(packet);
         self.closing = true;
     }
-    /// Returns true if this session was failed but the disconnect reason was
-    /// not yet delivered (the client may not see the reason if the send queue
-    /// was full).
-    pub fn disconnect_reason_dropped(&self) -> bool {
-        self.closing
-            && self.stage != Stage::Play
-            && self.client_output.iter().any(|m| m.payload.first() == Some(&0xff))
-    }
-
     pub fn client_message(
         &mut self,
         message: Message,
@@ -628,7 +619,10 @@ pub fn uuid(&self) -> [u8; 16] {
             return Ok(());
         }
         let request_id = r.int()?;
-        let uuid: [u8; 16] = r.take(16)?.try_into().expect("injected message always carries a 16-byte UUID");
+        let uuid: [u8; 16] = r
+            .take(16)?
+            .try_into()
+            .expect("injected message always carries a 16-byte UUID");
         r.end()?;
         let response = match id {
             0x01 => store.skin_response(&uuid, request_id),

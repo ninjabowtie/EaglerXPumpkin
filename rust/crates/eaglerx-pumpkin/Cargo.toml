@@ -20,6 +20,8 @@ png = "0.18"
 
 [target.'cfg(target_os = "wasi")'.dependencies]
 pumpkin-plugin-api = "=0.2.1"
+# Use Vec and BTreeMap for the guest's structured logs instead of heapless 0.7.
+tracing-serde-structured = { version = "0.4", features = ["std"] }
 
 [target.'cfg(not(target_os = "wasi"))'.dependencies]
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }

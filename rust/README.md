@@ -68,13 +68,10 @@ Copy `rust/dist/EaglerXPumpkin.wasm` to your Pumpkin server's `plugins/` folder.
 Start Pumpkin and grant the plugin's requested permissions:
 `network.tcp.bind`, `network.tcp.connect`, `fs.read.data`, `fs.write.data`.
 The plugin creates `plugins/data/eaglerx-pumpkin/eagler.toml` on first load.
-A listener or config error fails the plugin load instead of pretending to run.
-
-Pumpkin's plugin host uses WASI Preview 2. Do not change the build to
-`wasm32-wasip3` or enable guest threads: that combination is incompatible with
-the pinned `pumpkin-plugin-api` 0.2.1. The runtime retains its listener and
-nonblocking I/O once per server tick. Unloading cancels its task and closes
-all sockets.
+Omitted options use defaults. Invalid values or unknown keys fail validation.
+Use `wasm32-wasip2` with the pinned `pumpkin-plugin-api` 0.2.1. Pumpkin
+polls the gateway once per server tick. Unloading cancels polling and closes
+the listener and client sockets.
 
 ## Multiversion companion setup
 
@@ -111,16 +108,17 @@ See the [Eagler-only investigation](tests/results/eagler-client-investigation/RE
 for a reproduced exact-777 configuration failure and checks after enabling
 the range, including their real-client testing limits.
 
-The local test server uses this route:
+The example route uses these ports. Java TCP and WebSocket clients enter
+through the same gateway listener.
 
 ```text
-Eagler/Gaius WebSocket :8081 -> Multiversion 127.0.0.1:25565 -> Pumpkin 127.0.0.1:25566
-Java TCP clients           -> Multiversion :25565         -> Pumpkin 127.0.0.1:25566
+Gateway :8081 -> Multiversion 127.0.0.1:25565 -> Pumpkin 127.0.0.1:25566
 ```
 
 Keep EaglerXPumpkin's `backend_address = "127.0.0.1"` and `backend_port = 25565`.
 In Multiversion's `plugins/data/multiversion/config.toml`, set
-`backend.address = "127.0.0.1:25566"` and `auth.online_mode = false` for the
+`listen.address = "127.0.0.1:25565"`,
+`backend.address = "127.0.0.1:25566"`, and `auth.online_mode = false` for the
 offline Eaglercraft test setup. In Pumpkin's `pumpkin.toml`:
 
 - Set `[networking.java]` to `address = "127.0.0.1:25566"`,
@@ -134,29 +132,23 @@ offline Eaglercraft test setup. In Pumpkin's `pumpkin.toml`:
 Follow Multiversion's generated `pumpkin-settings.txt` and startup diagnostics
 for its installed version. Restart Pumpkin after changing these settings and
 check that Multiversion accepts connections and its forwarding setup check
-passes. Connect Java/Gaius clients using port 25565; the WebSocket address
-remains `ws://127.0.0.1:8081/`.
+passes. Java TCP can use the gateway on port 8081. In Gaius, enter the
+Multiversion port (25565 in this example). Eaglercraft uses
+`ws://127.0.0.1:8081/`.
 
-Local verification with Multiversion 0.6.1 covered a simulated Minecraft 1.17
-(protocol 755) Eagler play flow through the proxy — join, teleport
-acknowledgement, keepalive round trip, chunk data and chat echo — plus
-negotiation checks: the highest client-offered protocol is selected (offering
-755/776/777 selects 777, offering 755/776 selects 776) and out-of-range offers
-receive the mismatch packet. The existing 26.3 Eagler and Gaius probes still
-pass through the proxy and were re-run against a standalone backend without
-Multiversion (exact-777 configuration; its mismatch reply advertises protocol
-777). This is not a real graphical 1.17 gameplay test: no 1.17+ Eaglercraft
-client has been verified graphically yet; per-client matrix entries remain open.
+Simulated 1.17 play through Multiversion 0.6.1 covered login, teleport
+acknowledgement, chunks, chat echo, and keepalives. Offering 755, 776 and 777
+selected 777. Offering 755 and 776 selected 776. An out-of-range offer received
+a mismatch reply. The standalone exact-777 route also passed simulated 26.3
+play checks. Graphical verification of individual Eaglercraft builds remains
+open. [Compatibility matrix](../tests/compatibility/README.md)
 
 ## Compatibility milestone evidence
 
-The [compatibility matrix](../tests/compatibility/README.md) inventories exact local
-client artifacts and records a simultaneous simulated-client run: Eagler 1.17,
-Eagler 26.3, Gaius tunnel 26.3, and vanilla TCP through the gateway. All four
-passed login, chunk, teleport, chat and keepalive checks. A subsequent recorded
-run kept all four connected for 120 seconds and verified reconnects with the
-same identities. Graphical older-client acceptance and longer soak measurements
-remain pending.
+The [November 27 release checks](../tests/results/2026-11-27-release-checks/README.md)
+record passing concurrent 120-second sessions and same-identity reconnects for
+simulated Eagler 1.17, Eagler 26.3, Gaius tunnel 26.3, and vanilla TCP 26.3.
+The report identifies the exact binaries and links to reproduction steps.
 
 With the documented Multiversion test route running, from `rust/`:
 
@@ -165,6 +157,8 @@ python3 tests/probe_compatibility.py --output-dir /tmp/compatibility-new-run
 ```
 
 For sustained sessions and reconnects, add `--sustain --seconds 120 --reconnect`.
+For custom ports, pass the gateway port with `--port` and its configured backend
+port with `--backend-port`.
 The runner requires a new output directory, saves JSON results and logs, and
 exits nonzero on a failed case. See the [testing guide](../docs/TESTING.md) for
 all probe modes, recorded evidence and failure interpretation.
@@ -184,6 +178,9 @@ encryption = false
 Offline mode identifies players by their supplied username, without Mojang
 account verification. The example binds the backend to loopback so browsers
 enter through the gateway. Use TLS termination for public HTTPS-hosted clients.
+Keep offline access restricted to trusted users. Treat player names and their
+associated permissions as unverified, and run administrative commands from the
+server console.
 
 The plugin defaults to `0.0.0.0:8081` -> `127.0.0.1:25565`.
 See [eagler.example.toml](eagler.example.toml) for all settings. The listener and
@@ -192,10 +189,17 @@ numeric loopback address. Restart/reload the plugin after changing config.
 `server_address` is the Minecraft handshake hostname injected for Eagler clients;
 Gaius sends its own Minecraft handshake unchanged.
 
-`connections_per_minute` (default `30`, `0` disables) limits new connections per
-source address over a rolling minute. `max_connections` remains the global cap;
-connections above either limit are accepted and closed immediately. Tune both
-for public deployments and load tests.
+`connections_per_minute` limits new connections per source address over a
+rolling minute. The default is 30, the maximum is 3600, and zero disables it.
+`max_connections` caps active connections at 64 by default and accepts values
+from 1 through 256. The gateway closes incoming sockets that exceed either
+limit.
+
+`max_memory_bytes` optionally refuses new connections once total queued send
+bytes reach the threshold. Set it to zero to refuse every new connection or
+use at least 33554432 bytes (32 MiB). Omit it to disable this admission check.
+Per-connection queue limits still apply. The threshold measures queued output
+at admission. Existing sessions can continue to queue bytes.
 
 `handshake_timeout_secs` (default `30`, range `1..3600`) sets the absolute
 HTTP/Eagler login deadline; partial traffic does not extend it. Established
@@ -223,13 +227,28 @@ a client matching the server version (26.3 / protocol 777 in the tested setup).
 
 ## Diagnostics
 
+Use these commands from the Pumpkin console. In-game use requires the
+corresponding permission.
+
+| Command | Result | Permission and default operator level |
+| --- | --- | --- |
+| `eaglerxpumpkin info` | Gateway version, addresses, and runtime status | `eaglerx-pumpkin:command.info`, level 1 |
+| `eaglerxpumpkin info stats` | Active connections, peaks, counters, and queued bytes | `eaglerx-pumpkin:command.info`, level 1 |
+| `eaglerxpumpkin info config` | Summary of loaded settings | `eaglerx-pumpkin:command.info`, level 1 |
+| `eaglerxpumpkin test [category]` | Built-in diagnostics. Categories are `all`, `version`, `motd`, `security`, `sessions`, and `network`. | `eaglerx-pumpkin:command.test`, level 2 |
+| `eaglerxpumpkin reload` | Validate and apply settings from `eagler.toml` | `eaglerx-pumpkin:command.reload`, level 2 |
+
+A successful configuration reload reuses the listener when its address
+stays the same, resets runtime counters, and closes existing gateway sessions.
+Clients must reconnect. If config validation or rebinding fails, the previous
+listener, settings, and sessions stay active.
+
 Every `diagnostics_interval_secs` (default `60`, `0` disables) the gateway logs
 one `Eagler gateway:` line with active and playing counts, lifetime peaks,
 accepted/closed/refused/filtered/rate-limited totals, and throughput since the
 previous report. Rejected connections and failed sessions also log the peer address at
-debug/warn level. The counters are cumulative and reset only on plugin reload;
-use the periodic throughput figures for sustained-load measurements rather than
-wall-clock timers in the client.
+debug/warn level. Counters accumulate until the runtime is reloaded. Use the
+periodic throughput figures for sustained-load measurements.
 
 The native CLI writes tracing logs to stderr at `info` level by default. Set
 `RUST_LOG=debug` for connection details, or `RUST_LOG=warn` for warnings only.
@@ -314,9 +333,9 @@ of dynamic notifications.
 
 ### Dynamic notification commands
 
-Set `dynamic_notifications = true` in `eagler.toml`, reload/restart the plugin,
-and reconnect existing clients so they negotiate notification support. The
-plugin registers these Pumpkin commands only when enabled:
+Set `dynamic_notifications = true` in `eagler.toml` and reload the gateway.
+Clients negotiate notification support on reconnect. The following commands
+require the feature to be enabled and share a limit of 10 actions per minute:
 
 ```text
 eaglernotify <exact_username|*> <notification JSON>
@@ -368,7 +387,8 @@ icons and arbitrary client/backend message channels remain future work.
 For an isolated live WASI host test, from `rust/`:
 
 ```sh
-python3 tests/probe_notifications.py --pumpkin-binary /path/to/pumpkin-server --output-dir /tmp/NEW-badge-test
+RUST_LOG=info python3 tests/probe_notifications.py \
+  --pumpkin-binary /path/to/pumpkin-server --output-dir /tmp/NEW-badge-test
 ```
 
 This starts a separate Pumpkin world/backend and gateway on loopback ports,
@@ -393,7 +413,7 @@ first argument. Do not run the plugin and native CLI on the same listen port.
 From `rust/`, run the Rust suite on the native host (override the default WASI target):
 
 ```sh
-cargo test --workspace --target "$(rustc -vV | sed -n 's/^host: //p')"
+cargo test --locked --workspace --target "$(rustc -vV | sed -n 's/^host: //p')"
 ```
 
 This also runs the real-socket integration tests in
@@ -448,8 +468,8 @@ python3 rust/tests/soak_26_3.py --clients 5 --fuzz-clients 2 --seconds 120
 ```
 
 The soak supports concurrent simulated 26.3 Eagler and Gaius players sending
-movement/chat, MOTD listener checks and six malformed-input vectors. The new
-recorded health/fuzz phase used `--clients 0` after the sustained mixed run;
+movement and chat, MOTD listener checks, and six malformed-input vectors. The
+November 18 health phase used `--clients 0` after the sustained mixed run;
 it did not validate simultaneous fuzzing and mixed-version gameplay. Timeouts
 no longer count as successful peer closes, and MOTD queries must receive a
 text frame. Use `--json-output PATH` to retain final counters and failures.
@@ -460,29 +480,16 @@ for public deployments.
 
 ## Remaining port work
 
-26.3 is the current target. Eaglercraft uses offline accounts, so the offline
-username login is the intended model and no password/registration flow is
-planned. The gateway negotiates 1.17+ client protocols when a protocol range is
-configured, but gameplay compatibility for those versions still depends on a
-translation layer (Multiversion) and per-client graphical verification;
-Pumpkin's version enum alone does not provide translation. Pre-1.17 clients
-remain deferred. The adaptive packet batcher's single-flush
-coalescing is inherent in the poll-driven send queue, and the wire format keeps
-one packet body per frame as in the reference. Dynamic backend-driven
-notifications, message channels, EaglerWeb, rewind and full Java feature parity
-remain outside this working first release. V5 skins
-are implemented in memory for connected players; there is no persistent skin
-cache or URL skin fetching. Static pause-menu links and join notifications are
-available when configured. The gateway does not advertise optional Eagler v5
-capabilities it cannot provide.
-
-Eaglercraft voice chat (IVMP) is intentionally out of scope. Voice chat will be
-handled by a separate plugin selected by the project owner.
+The roadmap tracks graphical tests for individual client builds, longer
+live load tests, and optional features such as automatic event-driven
+notifications, custom badge icons, and message channels. Password
+registration, voice chat, and pre-1.17 support remain outside the current
+gateway scope. [Pumpkin port roadmap](../docs/PUMPKIN_PORT_PLAN.md)
 
 ## Single-Port Deployment (One-Port Mode)
 
-If your server host only allows one port to be exposed (typically 25565), configure the
-gateway to replace the server's listener entirely:
+If your host exposes one port, such as 25565, bind the gateway to that port
+and move Pumpkin's Java listener to a separate loopback port.
 
 1. Set the gateway's `listen_port` to 25565 (or whatever port the host exposes)
 2. Set the gateway's `backend_port` to an unused internal port (e.g., 25575)
@@ -494,9 +501,7 @@ gateway to replace the server's listener entirely:
    online_mode = false
    ```
 
-The gateway then acts as the single entry point:
-- Java clients connect to 25565 → gateway routes to backend 25575
-- Browser clients connect to 25565 → gateway handles WebSocket/Eagler → routes to backend 25575
-- Only ONE port (25565) needs to be open on your server host
-
-See [`eagler.example.toml`](eagler.example.toml) for a full annotated config with mode examples.
+Java TCP uses the gateway port, and Eaglercraft uses a WebSocket URL on that
+same port. For the tested Gaius build, set its `directPluginPort` URL option
+to the gateway port and enter the configured backend port in Direct Connect.
+Keep the backend on loopback. [Annotated example configuration](eagler.example.toml)

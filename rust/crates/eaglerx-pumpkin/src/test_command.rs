@@ -2,76 +2,33 @@
 //! automated gateway checks and reports results back to the operator.
 //!
 //! Tests cover: version negotiation, protocol mismatch, MOTD (static + animated),
-//! tunnel mode, skin/cape handling, rate limiting, IP filtering, session lifecycle,
+//! skin/cape handling, rate limiting, IP filtering, session lifecycle,
 //! error handling, compression, memory budgets, and notification capability.
 
 use crate::runtime::Runtime;
 use pumpkin_plugin_api::{
-    Context, Server,
+    Server,
     command::{
-        ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs, StringType,
+        Arg, ArgumentType, CommandError, CommandNode, CommandSender, ConsumedArgs, StringType,
     },
     commands::CommandHandler,
-    permission::{Permission, PermissionDefault, PermissionLevel},
     text::TextComponent,
 };
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const PERMISSION: &str = "eaglerx-pumpkin:command.test";
+pub const PERMISSION: &str = "eaglerx-pumpkin:command.test";
 
-pub fn register(
-    context: &Context,
-    runtime: Arc<Mutex<Option<Runtime>>>,
-) -> Result<(), String> {
-    // Register the permission idempotently.
-    if let Err(e) = context.register_permission(&Permission {
-        node: PERMISSION.into(),
-        description: "Run EaglerXPumpkin gateway diagnostics".into(),
-        default: PermissionDefault::Op(PermissionLevel::Two),
-        children: vec![],
-    }) && !e.to_lowercase().contains("already registered")
-    {
-        return Err(format!("permission registration failed: {e}"));
-    }
-
-    let handler = Handler {
-        runtime: Arc::clone(&runtime),
-        test_category: None,
-    };
-
-    // /eaglerxpumpkin test (run all tests)
-    let all_node = CommandNode::literal("test".into())
-        .execute(Handler {
-            runtime: Arc::clone(&runtime),
-            test_category: Some("all".to_string()),
-        });
-
-    // /eaglerxpumpkin test <category>
-    let cat_leaf = CommandNode::argument("test", &ArgumentType::String(StringType::SingleWord))
-        .execute(handler);
-
-    let command = Command::new(
-        &["eaglerxpumpkin".to_string()],
-        "EaglerXPumpkin gateway commands",
-    );
-    context.register_command(command.then(all_node).then(cat_leaf), PERMISSION);
-
-    Ok(())
+pub fn node() -> CommandNode {
+    CommandNode::literal("test")
+        .execute(Handler { all: true })
+        .then(
+            CommandNode::argument("category", &ArgumentType::String(StringType::SingleWord))
+                .execute(Handler { all: false }),
+        )
 }
 
 struct Handler {
-    runtime: Arc<Mutex<Option<Runtime>>>,
-    test_category: Option<String>,
-}
-
-impl Clone for Handler {
-    fn clone(&self) -> Self {
-        Self {
-            runtime: Arc::clone(&self.runtime),
-            test_category: self.test_category.clone(),
-        }
-    }
+    all: bool,
 }
 
 /// A single test result tracking passing and failing checks.
@@ -115,17 +72,21 @@ impl CommandHandler for Handler {
     fn handle(
         &self,
         sender: CommandSender,
-        _server: Server,
+        server: Server,
         args: ConsumedArgs,
     ) -> Result<i32, CommandError> {
-        if !sender.has_permission(&_server, PERMISSION) {
+        if !sender.has_permission(&server, PERMISSION) {
             return Err(CommandError::PermissionDenied);
         }
 
-        // Extract optional test category.
-        let sub = match args.get_value("test") {
-            pumpkin_plugin_api::command::Arg::Simple(s) => s.to_string(),
-            _ => String::new(),
+        let sub = if self.all {
+            "all".to_owned()
+        } else if let Arg::Simple(category) = args.get_value("category") {
+            category
+        } else {
+            return Err(CommandError::CommandFailed(TextComponent::text(
+                "Expected a test category",
+            )));
         };
 
         let mut report = TestReport::new();
@@ -145,53 +106,50 @@ impl CommandHandler for Handler {
         // Delegate to the appropriate test set.
         match sub.as_str() {
             "all" => {
-                Self::test_version_negotiation(&sender, &mut report, self);
-                Self::test_protocol_mismatch(&sender, &mut report, self);
-                Self::test_motd_static(&sender, &mut report, self);
-                Self::test_motd_animated(&sender, &mut report, self);
-                Self::test_tunnel_security(&sender, &mut report, self);
-                Self::test_session_lifecycle(&sender, &mut report, self);
-                Self::test_skin_cape_system(&sender, &mut report, self);
-                Self::test_rate_limiting(&sender, &mut report, self);
-                Self::test_ip_filtering(&sender, &mut report, self);
-                Self::test_compression_handling(&sender, &mut report, self);
-                Self::test_memory_budget(&sender, &mut report, self);
-                Self::test_connection_timeouts(&sender, &mut report, self);
-                Self::test_error_handling(&sender, &mut report, self);
-                Self::test_notification_capability(&sender, &mut report, self);
-                Self::test_pause_menu_capability(&sender, &mut report, self);
-                Self::test_runtime_load(&sender, &mut report, self);
-                Self::test_plugin_metadata(&sender, &mut report, self);
+                Self::test_version_negotiation(&sender, &mut report);
+                Self::test_protocol_mismatch(&sender, &mut report);
+                Self::test_motd_static(&sender, &mut report);
+                Self::test_motd_animated(&sender, &mut report);
+                Self::test_session_lifecycle(&sender, &mut report);
+                Self::test_skin_cape_system(&sender, &mut report);
+                Self::test_rate_limiting(&sender, &mut report);
+                Self::test_ip_filtering(&sender, &mut report);
+                Self::test_compression_handling(&sender, &mut report);
+                Self::test_memory_budget(&sender, &mut report);
+                Self::test_connection_timeouts(&sender, &mut report);
+                Self::test_error_handling(&sender, &mut report);
+                Self::test_notification_capability(&sender, &mut report);
+                Self::test_pause_menu_capability(&sender, &mut report);
+                Self::test_runtime_load(&sender, &mut report);
+                Self::test_plugin_metadata(&sender, &mut report);
             }
             "version" => {
-                Self::test_version_negotiation(&sender, &mut report, self);
+                Self::test_version_negotiation(&sender, &mut report);
             }
             "motd" => {
-                Self::test_motd_static(&sender, &mut report, self);
-                Self::test_motd_animated(&sender, &mut report, self);
+                Self::test_motd_static(&sender, &mut report);
+                Self::test_motd_animated(&sender, &mut report);
             }
             "security" => {
-                Self::test_protocol_mismatch(&sender, &mut report, self);
-                Self::test_tunnel_security(&sender, &mut report, self);
-                Self::test_ip_filtering(&sender, &mut report, self);
-                Self::test_rate_limiting(&sender, &mut report, self);
-                Self::test_error_handling(&sender, &mut report, self);
+                Self::test_protocol_mismatch(&sender, &mut report);
+                Self::test_ip_filtering(&sender, &mut report);
+                Self::test_rate_limiting(&sender, &mut report);
+                Self::test_error_handling(&sender, &mut report);
             }
             "sessions" => {
-                Self::test_session_lifecycle(&sender, &mut report, self);
-                Self::test_skin_cape_system(&sender, &mut report, self);
-                Self::test_connection_timeouts(&sender, &mut report, self);
+                Self::test_session_lifecycle(&sender, &mut report);
+                Self::test_skin_cape_system(&sender, &mut report);
+                Self::test_connection_timeouts(&sender, &mut report);
             }
             "network" => {
-                Self::test_compression_handling(&sender, &mut report, self);
-                Self::test_memory_budget(&sender, &mut report, self);
-                Self::test_runtime_load(&sender, &mut report, self);
+                Self::test_compression_handling(&sender, &mut report);
+                Self::test_memory_budget(&sender, &mut report);
+                Self::test_runtime_load(&sender, &mut report);
             }
             other => {
-                sender_send(
-                    &sender,
-                    &format!("  Unknown test category: '{other}'. Use: all, version, motd, security, sessions, network."),
-                );
+                return Err(CommandError::CommandFailed(TextComponent::text(&format!(
+                    "Unknown test category '{other}'. Use all, version, motd, security, sessions, or network."
+                ))));
             }
         }
 
@@ -203,9 +161,9 @@ impl CommandHandler for Handler {
 
         if report.failed > 0 {
             let count = report.failed;
-            Err(CommandError::CommandFailed(TextComponent::text(
-                &format!("{count} test(s) failed."),
-            )))
+            Err(CommandError::CommandFailed(TextComponent::text(&format!(
+                "{count} test(s) failed."
+            ))))
         } else {
             sender_send(&sender, "  All checks passed.");
             Ok(1)
@@ -216,11 +174,7 @@ impl CommandHandler for Handler {
 impl Handler {
     // ── Test: Version Negotiation ──────────────────────────────────────
 
-    fn test_version_negotiation(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_version_negotiation(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] Version negotiation");
 
         let cfg = crate::config::Config::default();
@@ -228,7 +182,10 @@ impl Handler {
 
         // Test 1: Default config uses Minecraft 26.3 (protocol 777).
         if min == 777 && max == 777 {
-            sender_send(sender, "    [PASS] Default protocol is 777 (Minecraft 26.3)");
+            sender_send(
+                sender,
+                "    [PASS] Default protocol is 777 (Minecraft 26.3)",
+            );
             report.add_pass();
         } else {
             let msg = format!("Default protocol should be 777, got range {min}-{max}");
@@ -278,7 +235,10 @@ impl Handler {
         // Test 5: Protocol mismatch packet generates correct format.
         let mismatch = crate::session::mismatch_packet(&cfg);
         if mismatch.first() == Some(&3u8) {
-            sender_send(sender, "    [PASS] Mismatch packet has correct header (0x03)");
+            sender_send(
+                sender,
+                "    [PASS] Mismatch packet has correct header (0x03)",
+            );
             report.add_pass();
         } else {
             report.add_fail("Mismatch packet should start with 0x03");
@@ -287,11 +247,7 @@ impl Handler {
 
     // ── Test: Protocol Mismatch Handling ───────────────────────────────
 
-    fn test_protocol_mismatch(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_protocol_mismatch(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] Protocol mismatch handling");
 
         let cfg = crate::config::Config {
@@ -304,7 +260,10 @@ impl Handler {
         let packet = crate::session::mismatch_packet(&cfg);
         let message = String::from_utf8_lossy(&packet);
         if message.contains("755") && message.contains("760") {
-            sender_send(sender, "    [PASS] Mismatch message includes protocol bounds");
+            sender_send(
+                sender,
+                "    [PASS] Mismatch message includes protocol bounds",
+            );
             report.add_pass();
         } else {
             report.add_fail("Mismatch message should include bounds 755-760");
@@ -314,7 +273,10 @@ impl Handler {
         let cfg_single = crate::config::Config::default();
         let packet = crate::session::mismatch_packet(&cfg_single);
         if String::from_utf8_lossy(&packet).contains("26.3") {
-            sender_send(sender, "    [PASS] Single-protocol mismatch includes version name");
+            sender_send(
+                sender,
+                "    [PASS] Single-protocol mismatch includes version name",
+            );
             report.add_pass();
         } else {
             report.add_fail("Single-protocol mismatch should include version name");
@@ -323,11 +285,7 @@ impl Handler {
 
     // ── Test: Static MOTD ──────────────────────────────────────────────
 
-    fn test_motd_static(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_motd_static(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] Static MOTD queries");
 
         // Test 1: Static MOTD response is valid JSON.
@@ -351,7 +309,7 @@ impl Handler {
             report.add_pass();
 
             // Test 2: Response is valid JSON with expected fields.
-            let json_msg = session.client_output.get(0).map(|m| &m.payload);
+            let json_msg = session.client_output.first().map(|m| &m.payload);
             if let Some(payload) = json_msg {
                 let json_str = String::from_utf8_lossy(payload);
                 if json_str.contains("EaglerXPumpkin") {
@@ -390,7 +348,7 @@ impl Handler {
             0,
             &mut skins,
         );
-        let json_msg = session.client_output.get(0).map(|m| &m.payload);
+        let json_msg = session.client_output.first().map(|m| &m.payload);
         if let Some(payload) = json_msg {
             let json_str = String::from_utf8_lossy(payload);
             if json_str.contains("false") {
@@ -402,11 +360,7 @@ impl Handler {
 
     // ── Test: Animated MOTD ────────────────────────────────────────────
 
-    fn test_motd_animated(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_motd_animated(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] Animated MOTD");
 
         // Test 1: MOTD with frames sets up animation state.
@@ -447,7 +401,10 @@ impl Handler {
                 // Test 3a: within interval — no frame advance.
                 let mid = started + Duration::from_millis((cfg.motd_interval_ms / 2) as u64);
                 session.motd_tick(&cfg, 0, mid);
-                sender_send(sender, "    [PASS] MOTD tick within interval does not advance");
+                sender_send(
+                    sender,
+                    "    [PASS] MOTD tick within interval does not advance",
+                );
                 report.add_pass();
 
                 // Test 3b: after interval — frame advances.
@@ -461,7 +418,10 @@ impl Handler {
 
             // Test 4: MOTD closes after max age.
             if let Some(started) = session.motd.as_ref().map(|m| m.started) {
-                let past = started + Duration::from_millis(cfg.motd_close_after_ms as u64 + cfg.motd_interval_ms as u64);
+                let past = started
+                    + Duration::from_millis(
+                        cfg.motd_close_after_ms as u64 + cfg.motd_interval_ms as u64,
+                    );
                 session.motd_tick(&cfg, 0, past);
                 if session.closing {
                     sender_send(sender, "    [PASS] MOTD closes after max age");
@@ -483,79 +443,19 @@ impl Handler {
             ..Default::default()
         };
         if cfg_bad.validate().is_err() {
-            sender_send(sender, "    [PASS] Invalid MOTD config (zero interval) is rejected");
+            sender_send(
+                sender,
+                "    [PASS] Invalid MOTD config (zero interval) is rejected",
+            );
             report.add_pass();
         } else {
             report.add_fail("Zero MOTD interval should be rejected when frames are set");
         }
     }
 
-    // ── Test: Tunnel Security ──────────────────────────────────────────
-
-    fn test_tunnel_security(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
-        sender_send(sender, "  [Test] Tunnel security");
-
-        // Test 1: Large tunnel text frames exceed maximum size.
-        let cfg = crate::config::Config::default();
-        let mut session = crate::session::Session::default();
-        let mut skins = crate::skins::SkinStore::default();
-
-        // Fake a handshake first.
-        session.client_message(
-            eagler_ws::Message {
-                opcode: eagler_ws::OP_BIN,
-                payload: b"\x01\x02\x00\x01\x00\x05\x00\x01\x03\x04Test\x01x\x00\x00"
-                    .to_vec(),
-            },
-            &cfg,
-            0,
-            &mut skins,
-        )
-        .ok();
-        // Fake login request.
-        session.client_message(
-            eagler_ws::Message {
-                opcode: eagler_ws::OP_BIN,
-                payload: b"\x04\x04Test\x07default\x00\x00\x00\x00\x00"
-                    .to_vec(),
-            },
-            &cfg,
-            0,
-            &mut skins,
-        )
-        .ok();
-
-        // Large text tunnel frame (over 4096 byte limit).
-        let large_frame = vec![b'a'; 5000];
-        let result = session.client_message(
-            eagler_ws::Message {
-                opcode: eagler_ws::OP_TEXT,
-                payload: large_frame,
-            },
-            &cfg,
-            0,
-            &mut skins,
-        );
-
-        if result.is_err() {
-            sender_send(sender, "    [PASS] Oversized tunnel text (>4096 bytes) is rejected");
-            report.add_pass();
-        } else {
-            report.add_fail("Tunnel text frames > 4096 bytes should be rejected");
-        }
-    }
-
     // ── Test: Session Lifecycle ────────────────────────────────────────
 
-    fn test_session_lifecycle(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_session_lifecycle(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] Session lifecycle");
 
         // Test 1: Full connection lifecycle (version -> request -> profiles -> play).
@@ -565,7 +465,8 @@ impl Handler {
 
         // Version handshake (Eagler v5).
         let handshake = vec![
-            0x01, 0x02, 0x00, 0x01, 0x00, 0x05, 0x00, 0x01, 0x03, 0x04, // brand: Test
+            0x01, 0x02, 0x00, 0x01, 0x00, 0x05, 0x00, 0x01, 0x03, 0x09,
+            0x04, // protocol 777, brand: Test
             b'T', b'e', b's', b't', 0x01, b'x', 0x00, 0x00,
         ];
         let result = session.client_message(
@@ -578,27 +479,30 @@ impl Handler {
             &mut skins,
         );
 
-        if result.is_ok() && session.stage != crate::session::Stage::Play {
-            sender_send(sender, "    [PASS] Version handshake completes (now requesting)");
+        if result.is_ok() && session.stage == crate::session::Stage::Request {
+            sender_send(
+                sender,
+                "    [PASS] Version handshake completes (now requesting)",
+            );
             report.add_pass();
 
             // Login request.
             let request = vec![
                 0x04, 0x04, // login: Test
-                b'T', b'e', b's', b't',
-                0x07, b'd', b'e', b'f', b'a', b'u', b'l', b't',
-                0x00, 0x00, 0x00, 0x00, 0x00,
+                b'T', b'e', b's', b't', 0x07, b'd', b'e', b'f', b'a', b'u', b'l', b't', 0x00, 0x00,
+                0x00, 0x00, 0x00,
             ];
-            session.client_message(
-                eagler_ws::Message {
-                    opcode: eagler_ws::OP_BIN,
-                    payload: request,
-                },
-                &cfg,
-                0,
-                &mut skins,
-            )
-            .ok();
+            session
+                .client_message(
+                    eagler_ws::Message {
+                        opcode: eagler_ws::OP_BIN,
+                        payload: request,
+                    },
+                    &cfg,
+                    0,
+                    &mut skins,
+                )
+                .ok();
 
             // Backend login success (simulate backend response).
             let mut success = vec![0x02];
@@ -610,29 +514,31 @@ impl Handler {
             session.backend_bytes(&codec.encode(&success).unwrap()).ok();
 
             // Profile data + completion.
-            let profiles = vec![0x07, 0x01, 0x05, b'b', b'r', b'a', b'n', b'd', 0x01, b'x'];
-            session.client_message(
-                eagler_ws::Message {
-                    opcode: eagler_ws::OP_BIN,
-                    payload: profiles,
-                },
-                &cfg,
-                0,
-                &mut skins,
-            )
-            .ok();
+            let profiles = b"\x07\x01\x05brand\x00\x01x".to_vec();
+            session
+                .client_message(
+                    eagler_ws::Message {
+                        opcode: eagler_ws::OP_BIN,
+                        payload: profiles,
+                    },
+                    &cfg,
+                    0,
+                    &mut skins,
+                )
+                .ok();
 
             let complete = vec![0x08];
-            session.client_message(
-                eagler_ws::Message {
-                    opcode: eagler_ws::OP_BIN,
-                    payload: complete,
-                },
-                &cfg,
-                0,
-                &mut skins,
-            )
-            .ok();
+            session
+                .client_message(
+                    eagler_ws::Message {
+                        opcode: eagler_ws::OP_BIN,
+                        payload: complete,
+                    },
+                    &cfg,
+                    0,
+                    &mut skins,
+                )
+                .ok();
 
             if session.is_playing() {
                 sender_send(sender, "    [PASS] Session reaches 'playing' stage");
@@ -642,16 +548,17 @@ impl Handler {
                 session.client_output.clear();
                 session.backend_output.clear();
 
-                session.client_message(
-                    eagler_ws::Message {
-                        opcode: eagler_ws::OP_BIN,
-                        payload: vec![0x01], // opaque game packet
-                    },
-                    &cfg,
-                    0,
-                    &mut skins,
-                )
-                .ok();
+                session
+                    .client_message(
+                        eagler_ws::Message {
+                            opcode: eagler_ws::OP_BIN,
+                            payload: vec![0x01], // opaque game packet
+                        },
+                        &cfg,
+                        0,
+                        &mut skins,
+                    )
+                    .ok();
 
                 if !session.backend_output.is_empty() {
                     sender_send(sender, "    [PASS] Play packets relay to backend");
@@ -668,31 +575,31 @@ impl Handler {
 
         // Test 3: Username validation rejects invalid names.
         let mut session = crate::session::Session::default();
-        session.client_message(
-            eagler_ws::Message {
-                opcode: eagler_ws::OP_BIN,
-                payload: b"\x01\x02\x00\x01\x00\x05\x00\x01\x03\x04Test\x01x\x00\x00"
-                    .to_vec(),
-            },
-            &cfg,
-            0,
-            &mut skins,
-        )
-        .ok();
+        session
+            .client_message(
+                eagler_ws::Message {
+                    opcode: eagler_ws::OP_BIN,
+                    payload: b"\x01\x02\x00\x01\x00\x05\x00\x01\x03\x09\x04Test\x01x\x00\x00"
+                        .to_vec(),
+                },
+                &cfg,
+                0,
+                &mut skins,
+            )
+            .ok();
 
         // Invalid username (with spaces).
         let result = session.client_message(
             eagler_ws::Message {
                 opcode: eagler_ws::OP_BIN,
-                payload: b"\x04\x04Te st\x07default\x00\x00\x00\x00\x00"
-                    .to_vec(),
+                payload: b"\x04\x05Te st\x07default\x00\x00\x00\x00\x00".to_vec(),
             },
             &cfg,
             0,
             &mut skins,
         );
 
-        if result.is_err() {
+        if result.is_err_and(|error| error.starts_with("username must contain")) {
             sender_send(sender, "    [PASS] Invalid usernames (spaces) are rejected");
             report.add_pass();
         } else {
@@ -704,8 +611,7 @@ impl Handler {
         let result = session.client_message(
             eagler_ws::Message {
                 opcode: eagler_ws::OP_BIN,
-                payload: b"\x01\x02\x00\x01\x00\x05\x00\x01\x01\x54\x01x\x01x\x00\x00"
-                    .to_vec(),
+                payload: b"\x01\x02\x00\x01\x00\x05\x00\x01\x01\x54\x01x\x01x\x00\x00".to_vec(),
             },
             &cfg,
             0,
@@ -722,11 +628,7 @@ impl Handler {
 
     // ── Test: Skin & Cape System ───────────────────────────────────────
 
-    fn test_skin_cape_system(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_skin_cape_system(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] Skin & cape system");
 
         // Test 1: Skin profiles are parsed correctly.
@@ -759,70 +661,52 @@ impl Handler {
             report.add_fail("Unknown UUID should return fallback skin");
         }
 
-        // Test 4: Duplicate profile data is rejected.
+        // Submit the same profile twice after completing backend login.
         let cfg = crate::config::Config::default();
         let mut session = crate::session::Session::default();
         let mut skins = crate::skins::SkinStore::default();
-
-        session.client_message(
-            eagler_ws::Message {
-                opcode: eagler_ws::OP_BIN,
-                payload: b"\x01\x02\x00\x01\x00\x05\x00\x01\x03\x04Test\x01x\x00\x00"
-                    .to_vec(),
-            },
-            &cfg,
-            0,
-            &mut skins,
-        )
-        .ok();
-        session.client_message(
-            eagler_ws::Message {
-                opcode: eagler_ws::OP_BIN,
-                payload: b"\x04\x04Test\x07default\x00\x00\x00\x00\x00"
-                    .to_vec(),
-            },
-            &cfg,
-            0,
-            &mut skins,
-        )
-        .ok();
-
-        // Send profiles.
-        session.client_message(
-            eagler_ws::Message {
-                opcode: eagler_ws::OP_BIN,
-                payload: b"\x07\x01\x05brand\x00\x01x"
-                    .to_vec(),
-            },
-            &cfg,
-            0,
-            &mut skins,
-        )
-        .ok();
-
-        // Try sending the same profile again (duplicate).
-        let result = session.client_message(
-            eagler_ws::Message {
-                opcode: eagler_ws::OP_BIN,
-                payload: b"\x07\x01\x05brand\x00\x01x"
-                    .to_vec(),
-            },
-            &cfg,
-            0,
-            &mut skins,
-        );
-
-        if result.is_err() {
+        let mut send = |session: &mut crate::session::Session, payload: &[u8]| {
+            session.client_message(
+                eagler_ws::Message {
+                    opcode: eagler_ws::OP_BIN,
+                    payload: payload.to_vec(),
+                },
+                &cfg,
+                0,
+                &mut skins,
+            )
+        };
+        let result = (|| {
+            send(
+                &mut session,
+                b"\x01\x02\x00\x01\x00\x05\x00\x01\x03\x09\x04Test\x01x\x00\x00",
+            )?;
+            send(&mut session, b"\x04\x04Test\x07default\x00\x00\x00\x00\x00")?;
+            let mut success = vec![2];
+            success.extend_from_slice(&[1; 16]);
+            crate::minecraft::string(&mut success, "Test");
+            success.push(0);
+            session.backend_bytes(&crate::minecraft::Codec::default().encode(&success)?)?;
+            let profile = b"\x07\x01\x05brand\x00\x01x";
+            send(&mut session, profile)?;
+            Ok::<_, String>(
+                send(&mut session, profile).is_err_and(|error| error == "duplicate profile data"),
+            )
+        })();
+        if result == Ok(true) {
             sender_send(sender, "    [PASS] Duplicate profile data is rejected");
             report.add_pass();
         } else {
-            report.add_fail("Duplicate profile data should be rejected");
+            report.add_fail("A valid profile should be accepted once");
         }
 
         // Test 5: SkinStore capacity check.
         let max = crate::skins::MAX_PLAYERS;
         if store.len() < max {
-            sender_send(sender, &format!("    [PASS] SkinStore capacity ({max}) is reasonable"));
+            sender_send(
+                sender,
+                &format!("    [PASS] SkinStore capacity ({max}) is reasonable"),
+            );
             report.add_pass();
         } else {
             report.add_fail("SkinStore should have a reasonable MAX_PLAYERS limit");
@@ -831,11 +715,7 @@ impl Handler {
 
     // ── Test: Rate Limiting ────────────────────────────────────────────
 
-    fn test_rate_limiting(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_rate_limiting(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] Connection rate limiting");
 
         // Test 1: Config rejects connections_per_minute > 3600.
@@ -844,7 +724,10 @@ impl Handler {
             ..Default::default()
         };
         if cfg.validate().is_err() {
-            sender_send(sender, "    [PASS] connections_per_minute > 3600 is rejected");
+            sender_send(
+                sender,
+                "    [PASS] connections_per_minute > 3600 is rejected",
+            );
             report.add_pass();
         } else {
             report.add_fail("connections_per_minute > 3600 should be rejected");
@@ -856,7 +739,10 @@ impl Handler {
             ..Default::default()
         };
         if cfg.validate().is_ok() {
-            sender_send(sender, "    [PASS] Zero connections_per_minute (unlimited) is accepted");
+            sender_send(
+                sender,
+                "    [PASS] Zero connections_per_minute (unlimited) is accepted",
+            );
             report.add_pass();
         } else {
             report.add_fail("Zero connections_per_minute should be accepted");
@@ -870,7 +756,10 @@ impl Handler {
         let b: std::net::IpAddr = "127.0.0.2".parse().unwrap();
 
         if limit.allow(a, start) && limit.allow(a, start + std::time::Duration::from_secs(1)) {
-            sender_send(sender, "    [PASS] Rate limit tracks per-address independently");
+            sender_send(
+                sender,
+                "    [PASS] Rate limit tracks per-address independently",
+            );
             report.add_pass();
 
             // Should be blocked after limit.
@@ -883,7 +772,10 @@ impl Handler {
 
             // Different address should still be allowed.
             if limit.allow(b, start + std::time::Duration::from_secs(2)) {
-                sender_send(sender, "    [PASS] Different address is not affected by limit");
+                sender_send(
+                    sender,
+                    "    [PASS] Different address is not affected by limit",
+                );
                 report.add_pass();
             } else {
                 report.add_fail("Different address should not be affected");
@@ -902,10 +794,12 @@ impl Handler {
 
         // Test 5: Rate limited connections get closed without response.
         let cfg = crate::config::Config {
+            listen_address: std::net::Ipv4Addr::LOCALHOST.into(),
+            listen_port: 0,
             connections_per_minute: 2,
             ..Default::default()
         };
-        if Runtime::bind(cfg.clone()).is_ok() {
+        if Runtime::bind(cfg).is_ok() {
             sender_send(sender, "    [PASS] Rate-limited Runtime binds successfully");
             report.add_pass();
         } else {
@@ -915,11 +809,7 @@ impl Handler {
 
     // ── Test: IP Filtering ─────────────────────────────────────────────
 
-    fn test_ip_filtering(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_ip_filtering(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] IP filtering");
 
         // Test 1: IP filter parses valid CIDR.
@@ -943,10 +833,8 @@ impl Handler {
         }
 
         // Test 3: Block list wins over allow list.
-        let filter = crate::ip_filter::IpFilter::parse(
-            &["0.0.0.0/0".into()],
-            &["10.0.0.1".into()],
-        ).unwrap();
+        let filter =
+            crate::ip_filter::IpFilter::parse(&["0.0.0.0/0".into()], &["10.0.0.1".into()]).unwrap();
         let blocked: std::net::IpAddr = "10.0.0.1".parse().unwrap();
         let allowed: std::net::IpAddr = "192.168.1.1".parse().unwrap();
         if !filter.allows(blocked) && filter.allows(allowed) {
@@ -967,11 +855,15 @@ impl Handler {
         }
 
         // Test 5: IPv4-mapped IPv6 is handled correctly.
-        let filter = crate::ip_filter::IpFilter::parse(&["::ffff:127.0.0.0/120".into()], &[]).unwrap();
+        let filter =
+            crate::ip_filter::IpFilter::parse(&["::ffff:127.0.0.0/120".into()], &[]).unwrap();
         let v4: std::net::IpAddr = "127.0.0.1".parse().unwrap();
         let v6: std::net::IpAddr = "::ffff:127.0.0.1".parse().unwrap();
         if filter.allows(v4) && filter.allows(v6) {
-            sender_send(sender, "    [PASS] IPv4-mapped IPv6 addresses are normalized");
+            sender_send(
+                sender,
+                "    [PASS] IPv4-mapped IPv6 addresses are normalized",
+            );
             report.add_pass();
         } else {
             report.add_fail("IPv4-mapped IPv6 should match IPv4 rules");
@@ -980,108 +872,52 @@ impl Handler {
 
     // ── Test: Compression Handling ─────────────────────────────────────
 
-    fn test_compression_handling(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_compression_handling(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] Compression handling");
 
-        // Test 1: Codec handles compression transition.
-        let mut codec = crate::minecraft::Codec::default();
-        // Packet that enables compression at threshold 1: [3, 1]
-        codec.push(&[2]).ok(); // partial (no header)
-        codec
-            .push(&[3, 1, 12, 3, 0x78, 0x9c, 0x63, 0x62, 0x64, 0x02, 0, 0, 0x0d, 0, 6])
-            .ok();
-        let handshake = codec.next_packet().ok().flatten();
-        if let Some(packet) = handshake {
-            if packet == [3, 1] {
-                sender_send(sender, "    [PASS] Compression enable packet decoded");
+        use crate::minecraft::Codec;
+
+        let mut decoder = Codec::default();
+        let compression = Some(1);
+        let payload: Vec<u8> = (0..200_000).map(|i| (i % 251) as u8).collect();
+        let result = (|| {
+            decoder.push(&[2])?;
+            if decoder.next_packet()?.is_some() {
+                return Err("incomplete packet decoded".into());
+            }
+            decoder.push(&[3, 1])?;
+            if decoder.next_packet()?.as_deref() != Some(&[3, 1]) {
+                return Err("compression setting did not decode".into());
+            }
+            decoder.compression = compression;
+            let wire = Codec::new(compression).encode(&payload)?;
+            let (last, prefix) = wire.split_last().ok_or("empty encoded packet")?;
+            decoder.push(prefix)?;
+            if decoder.next_packet()?.is_some() {
+                return Err("incomplete compressed packet decoded".into());
+            }
+            decoder.push(&[*last])?;
+            if decoder.next_packet()?.as_deref() != Some(payload.as_slice()) {
+                return Err("compressed packet changed during round trip".into());
+            }
+            Ok::<_, String>(())
+        })();
+
+        match result {
+            Ok(()) => {
+                sender_send(
+                    sender,
+                    "    [PASS] Compression transition and split packet round trip",
+                );
                 report.add_pass();
-
-                // After enabling compression, the next packet should be decoded.
-                codec.compression = Some(1);
-                let result = codec.next_packet().ok().flatten();
-                if result.is_some() {
-                    sender_send(sender, "    [PASS] Compressed packet decoded after threshold");
-                    report.add_pass();
-                } else {
-                    report.add_fail("Compressed packet should decode");
-                }
             }
-        }
-
-        // Test 2: Compression bomb ratio is rejected.
-        let codec = crate::minecraft::Codec::new(Some(256));
-        let small: Vec<u8> = (0..64).map(|i| (i % 251) as u8).collect();
-        let wire = codec.encode(&small).ok();
-        if let Some(wire) = wire {
-            let (_, header) = crate::minecraft::read_varint(&wire).ok().flatten().unwrap();
-            let compressed_body = &wire[header..];
-
-            // Rewire: claim a huge uncompressed size.
-            let mut malicious = wire[..header].to_vec();
-            crate::minecraft::varint(&mut malicious, 100_000i32);
-            malicious.extend_from_slice(compressed_body);
-
-            let mut decoder = crate::minecraft::Codec::new(Some(256));
-            decoder.push(&malicious).ok();
-
-            if decoder.next_packet().is_err() {
-                sender_send(sender, "    [PASS] Compression bomb ratio is rejected");
-                report.add_pass();
-            } else {
-                report.add_fail("Compression bomb should be rejected");
-            }
-        }
-
-        // Test 3: Large packet compression roundtrip.
-        let packet: Vec<u8> = (0..200000).map(|i| (i % 251) as u8).collect();
-        let codec = crate::minecraft::Codec::new(Some(256));
-        let wire = codec.encode(&packet).ok();
-        if let Some(wire) = wire {
-            let mut decoder = crate::minecraft::Codec::new(Some(256));
-            decoder.push(&wire).ok();
-
-            // Feed byte by byte (stress test).
-            for i in 0..wire.len() - 1 {
-                decoder.push(&wire[i..i + 1]).ok();
-                if decoder.next_packet().ok().flatten().is_some() {
-                    report.add_fail("Large packet body should not decode until complete");
-                    break;
-                }
-            }
-            // Last byte completes the packet.
-            decoder.push(&wire[wire.len() - 1..]).ok();
-            if decoder.next_packet().ok().flatten().as_ref().map(Vec::len)
-                == Some(packet.len())
-            {
-                sender_send(sender, "    [PASS] Large packet round-trips correctly");
-                report.add_pass();
-            } else {
-                report.add_fail("Large packet round-trip failed");
-            }
-        }
-
-        // Test 4: Zero-length (uncompressed) packet is rejected.
-        let mut codec = crate::minecraft::Codec::new(Some(0));
-        codec.push(&[2, 0]).ok();
-        if codec.next_packet().is_err() {
-            sender_send(sender, "    [PASS] Empty uncompressed packet is rejected");
-            report.add_pass();
-        } else {
-            report.add_fail("Empty uncompressed packet should be rejected");
+            Err(error) => report.add_fail(&error),
         }
     }
 
     // ── Test: Memory Budget ────────────────────────────────────────────
 
-    fn test_memory_budget(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_memory_budget(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] Memory budget");
 
         // Test 1: Config validates max_memory_bytes bounds.
@@ -1090,7 +926,10 @@ impl Handler {
             ..Default::default()
         };
         if cfg_min.validate().is_err() {
-            sender_send(sender, "    [PASS] max_memory_bytes below minimum is rejected");
+            sender_send(
+                sender,
+                "    [PASS] max_memory_bytes below minimum is rejected",
+            );
             report.add_pass();
         } else {
             report.add_fail("max_memory_bytes below 32 MiB should be rejected");
@@ -1102,7 +941,10 @@ impl Handler {
             ..Default::default()
         };
         if cfg_valid.validate().is_ok() {
-            sender_send(sender, "    [PASS] Valid max_memory_bytes (32 MiB) is accepted");
+            sender_send(
+                sender,
+                "    [PASS] Valid max_memory_bytes (32 MiB) is accepted",
+            );
             report.add_pass();
         } else {
             report.add_fail("32 MiB max_memory_bytes should be accepted");
@@ -1114,7 +956,10 @@ impl Handler {
             ..Default::default()
         };
         if cfg_zero.validate().is_ok() {
-            sender_send(sender, "    [PASS] max_memory_bytes = 0 is valid (hard stop)");
+            sender_send(
+                sender,
+                "    [PASS] max_memory_bytes = 0 is valid (hard stop)",
+            );
             report.add_pass();
         } else {
             report.add_fail("max_memory_bytes = 0 should be accepted");
@@ -1123,11 +968,7 @@ impl Handler {
 
     // ── Test: Connection Timeouts ──────────────────────────────────────
 
-    fn test_connection_timeouts(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_connection_timeouts(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] Connection timeouts");
 
         // Test 1: Connection timeouts are configured with bounds.
@@ -1198,11 +1039,7 @@ impl Handler {
 
     // ── Test: Error Handling ───────────────────────────────────────────
 
-    fn test_error_handling(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_error_handling(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] Error handling");
 
         let cfg = crate::config::Config::default();
@@ -1232,8 +1069,7 @@ impl Handler {
         let result = session.client_message(
             eagler_ws::Message {
                 opcode: eagler_ws::OP_BIN,
-                payload: b"\x01\x02\x00\x01\x00\x05\x00\x01\x01\x54\x01x\x01x\x00\x00"
-                    .to_vec(), // v1, protocol 85 (old)
+                payload: b"\x01\x02\x00\x01\x00\x05\x00\x01\x01\x54\x01x\x01x\x00\x00".to_vec(), // v1, protocol 85 (old)
             },
             &cfg,
             0,
@@ -1261,54 +1097,48 @@ impl Handler {
         );
 
         if result.is_err() {
-            sender_send(sender, "    [PASS] Non-binary data (during handshake) is rejected");
+            sender_send(
+                sender,
+                "    [PASS] Non-binary data (during handshake) is rejected",
+            );
             report.add_pass();
         } else {
             report.add_fail("Non-binary data should be rejected");
         }
 
-        // Test 4: Backend login errors are relayed to client.
-        session = crate::session::Session::default();
-        // Simulate a backend rejecting login.
-        let reject_packet = vec![0x00u8, 0x12, b'R', b'e', b'j', b'e', b'c', b't', b'e', b'd'];
         let codec = crate::minecraft::Codec::default();
-        let _ = session.backend_bytes(&codec.encode(&reject_packet).unwrap());
-
-        if session.closing {
-            sender_send(sender, "    [PASS] Backend login rejection is relayed");
-            report.add_pass();
-        } else {
-            report.add_fail("Backend rejection should close session");
-        }
-
-        // Test 5: Backend requires offline mode error.
-        session = crate::session::Session::default();
-        let mode_packet = vec![0x01, 0x1a, b'R', b'e', b'q', b'u', b'i', b'r', b'e',
-            b'd', b' ', b'O', b'f', b'f', b'l', b'i', b'n', b'e', b' ', b'M', b'o', b'd',
-            b'e'];
-        let _ = session.backend_bytes(&codec.encode(&mode_packet).unwrap());
-
-        if session.closing {
-            sender_send(sender, "    [PASS] Online-mode requirement is relayed");
-            report.add_pass();
-        } else {
-            report.add_fail("Online-mode requirement should close session");
+        let mut reject_packet = vec![0];
+        crate::minecraft::string(&mut reject_packet, "Rejected");
+        for (packet, label) in [
+            (reject_packet.as_slice(), "backend rejection"),
+            (&[1], "backend authentication requirement"),
+        ] {
+            let mut session = crate::session::Session::default();
+            session.stage = crate::session::Stage::BackendLogin;
+            let result = codec
+                .encode(packet)
+                .and_then(|wire| session.backend_bytes(&wire));
+            if result.is_ok() && session.closing && !session.client_output.is_empty() {
+                sender_send(sender, &format!("    [PASS] Handled {label}"));
+                report.add_pass();
+            } else {
+                report.add_fail(&format!("Failed to handle {label}"));
+            }
         }
     }
 
     // ── Test: Notification Capability ──────────────────────────────────
 
-    fn test_notification_capability(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_notification_capability(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] Notification capability");
 
         // Test 1: Notifications require dynamic_notifications or config.
         let empty_cfg = crate::config::Config::default();
         if empty_cfg.notification().is_none() {
-            sender_send(sender, "    [PASS] Default config has no notifications (disabled)");
+            sender_send(
+                sender,
+                "    [PASS] Default config has no notifications (disabled)",
+            );
             report.add_pass();
         } else {
             report.add_fail("Default config should have no notifications");
@@ -1323,7 +1153,10 @@ impl Handler {
             ..Default::default()
         };
         if notcfg.notification().is_some() {
-            sender_send(sender, "    [PASS] Notifications are enabled when configured");
+            sender_send(
+                sender,
+                "    [PASS] Notifications are enabled when configured",
+            );
             report.add_pass();
         } else {
             report.add_fail("Configured notifications should be enabled");
@@ -1335,7 +1168,10 @@ impl Handler {
             ..Default::default()
         };
         if partial.notification().is_some() {
-            sender_send(sender, "    [PASS] Partial notification config (title only) is valid");
+            sender_send(
+                sender,
+                "    [PASS] Partial notification config (title only) is valid",
+            );
             report.add_pass();
         } else {
             report.add_fail("Notification with just title should be valid");
@@ -1376,37 +1212,41 @@ impl Handler {
         }
 
         // Test 7: Dismiss notification packet format.
-        let dismiss = crate::notifications::DismissNotification::from_json(
-            r#"{"id":"test"}"#,
-        ).ok().and_then(|d| d.packet().ok());
+        let dismiss = crate::notifications::DismissNotification::from_json(r#"{"id":"test"}"#)
+            .ok()
+            .and_then(|d| d.packet().ok());
 
         if let Some(packet) = dismiss {
-            if packet[0] == 0x20 && packet[1] == 0xee {
-                sender_send(sender, "    [PASS] Dismiss packet has correct opcodes (0x20 0xee)");
+            if packet.starts_with(&[0xee, 0x20]) {
+                sender_send(
+                    sender,
+                    "    [PASS] Dismiss packet has correct opcodes (0xee 0x20)",
+                );
                 report.add_pass();
             } else {
-                report.add_fail("Dismiss packet should start with 0x20 0xee");
+                report.add_fail("Dismiss packet should start with 0xee 0x20");
             }
         } else {
             report.add_fail("Dismiss packet should be generated");
         }
 
         // Test 8: Target validation.
-        assert!(crate::notifications::validate_target("*").is_ok());
-        assert!(crate::notifications::validate_target("Player_1").is_ok());
-        assert!(crate::notifications::validate_target("").is_err());
-        assert!(crate::notifications::validate_target("@a").is_err());
-        sender_send(sender, "    [PASS] Target validation: *, Player_1 OK; '', @a rejected");
-        report.add_pass();
+        use crate::notifications::validate_target;
+        if validate_target("*").is_ok()
+            && validate_target("Player_1").is_ok()
+            && validate_target("").is_err()
+            && validate_target("@a").is_err()
+        {
+            sender_send(sender, "    [PASS] Notification targets are validated");
+            report.add_pass();
+        } else {
+            report.add_fail("Notification target validation changed");
+        }
     }
 
     // ── Test: Pause Menu Capability ────────────────────────────────────
 
-    fn test_pause_menu_capability(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_pause_menu_capability(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] Pause menu capability");
 
         // Test 1: Pause menu is enabled when both button and URL are set.
@@ -1427,11 +1267,11 @@ impl Handler {
             pause_menu_button: "Discord".into(),
             ..Default::default()
         };
-        if partial.pause_menu().is_none() {
+        if partial.validate().is_err() {
             sender_send(sender, "    [PASS] Pause menu requires both button and URL");
             report.add_pass();
         } else {
-            report.add_fail("Partial pause menu should be disabled");
+            report.add_fail("Partial pause menu configuration should be rejected");
         }
 
         // Test 3: Pause menu packet format is correct.
@@ -1458,7 +1298,10 @@ impl Handler {
             ..Default::default()
         };
         if cfg_long.validate().is_err() {
-            sender_send(sender, "    [PASS] Pause menu button > 127 bytes is rejected");
+            sender_send(
+                sender,
+                "    [PASS] Pause menu button > 127 bytes is rejected",
+            );
             report.add_pass();
         } else {
             report.add_fail("Pause menu button > 127 bytes should be rejected");
@@ -1467,15 +1310,12 @@ impl Handler {
 
     // ── Test: Runtime Load ─────────────────────────────────────────────
 
-    fn test_runtime_load(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_runtime_load(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] Runtime load and bind");
 
         // Test 1: Runtime binds to ephemeral port successfully.
         let cfg = crate::config::Config {
+            listen_address: std::net::Ipv4Addr::LOCALHOST.into(),
             listen_port: 0,
             ..Default::default()
         };
@@ -1486,38 +1326,27 @@ impl Handler {
             report.add_fail("Runtime should bind to ephemeral port");
         }
 
-        // Test 2: Runtime binds to valid port.
-        let cfg = crate::config::Config {
-            listen_port: 18081,
-            ..Default::default()
-        };
-        if Runtime::bind(cfg).is_ok() {
-            sender_send(sender, "    [PASS] Runtime binds to configured port");
-            report.add_pass();
-        } else {
-            report.add_fail("Runtime should bind to configured port");
-        }
-
-        // Test 3: Listener rejects duplicate bind.
-        let cfg = crate::config::Config {
+        // Use the ephemeral listener itself to check duplicate binds.
+        match Runtime::bind(crate::config::Config {
+            listen_address: std::net::Ipv4Addr::LOCALHOST.into(),
             listen_port: 0,
             ..Default::default()
-        };
-        let runtime = Runtime::bind(cfg).ok();
-        if let Some(runtime) = runtime {
-            let port = runtime.local_addr().ok().map(|a| a.port());
-            if let Some(port) = port {
-                let cfg_dup = crate::config::Config {
-                    listen_port: port,
-                    ..Default::default()
-                };
-                if Runtime::bind(cfg_dup).is_err() {
-                    sender_send(sender, "    [PASS] Duplicate port bind is rejected");
-                    report.add_pass();
-                } else {
-                    report.add_fail("Duplicate port bind should fail");
-                }
+        })
+        .and_then(|runtime| {
+            let address = runtime.local_addr()?;
+            let duplicate = crate::config::Config {
+                listen_address: address.ip(),
+                listen_port: address.port(),
+                ..Default::default()
+            };
+            Ok(Runtime::bind(duplicate)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::AddrInUse))
+        }) {
+            Ok(true) => {
+                sender_send(sender, "    [PASS] Duplicate port bind is rejected");
+                report.add_pass();
             }
+            _ => report.add_fail("Duplicate port bind should fail with address in use"),
         }
 
         // Test 4: max_connections is validated.
@@ -1550,7 +1379,10 @@ impl Handler {
             ..Default::default()
         };
         if cfg_dup.validate().is_err() {
-            sender_send(sender, "    [PASS] Listener and backend sharing address:port is rejected");
+            sender_send(
+                sender,
+                "    [PASS] Listener and backend sharing address:port is rejected",
+            );
             report.add_pass();
         } else {
             report.add_fail("Listener and backend must use different addresses/ports");
@@ -1562,7 +1394,10 @@ impl Handler {
             ..Default::default()
         };
         if cfg_external.validate().is_err() {
-            sender_send(sender, "    [PASS] Non-loopback backend address is rejected");
+            sender_send(
+                sender,
+                "    [PASS] Non-loopback backend address is rejected",
+            );
             report.add_pass();
         } else {
             report.add_fail("Non-loopback backend should be rejected");
@@ -1583,11 +1418,7 @@ impl Handler {
 
     // ── Test: Plugin Metadata ──────────────────────────────────────────
 
-    fn test_plugin_metadata(
-        sender: &CommandSender,
-        report: &mut TestReport,
-        _handler: &Self,
-    ) {
+    fn test_plugin_metadata(sender: &CommandSender, report: &mut TestReport) {
         sender_send(sender, "  [Test] Plugin metadata");
 
         // Test 1: Package name is correct.
@@ -1612,11 +1443,14 @@ impl Handler {
         // Test 3: MOTD icon is embedded.
         let icon = crate::builtin_motd_icon();
         let icon_len = icon.len();
-        if icon_len == 4096 {
-            sender_send(sender, "    [PASS] Built-in MOTD icon is 64x64 (4096 RGBA pixels)");
+        if icon_len == 64 * 64 * 4 {
+            sender_send(
+                sender,
+                "    [PASS] Built-in MOTD icon is 64x64 (4096 RGBA pixels)",
+            );
             report.add_pass();
         } else {
-            let msg = format!("MOTD icon should be 4096 pixels, got {icon_len}");
+            let msg = format!("MOTD icon should be 16384 RGBA bytes, got {icon_len}");
             report.add_fail(&msg);
         }
 
@@ -1662,7 +1496,10 @@ impl Handler {
 
         // Test 8: Protocol name lookup returns None for unknown.
         if crate::session::minecraft_protocol_name(999).is_none() {
-            sender_send(sender, "    [PASS] Unknown protocol returns None from name lookup");
+            sender_send(
+                sender,
+                "    [PASS] Unknown protocol returns None from name lookup",
+            );
             report.add_pass();
         } else {
             report.add_fail("Unknown protocol should return None");

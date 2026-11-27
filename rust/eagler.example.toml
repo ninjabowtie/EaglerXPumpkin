@@ -1,63 +1,54 @@
-# EaglerXPumpkin Gateway Configuration
-# https://github.com/your-org/EaglerXPumpkin
-#
-# Two operational modes:
+# Example EaglerXPumpkin configuration.
+# Edit plugins/data/eaglerx-pumpkin/eagler.toml in your Pumpkin installation.
+# Apply changes with eaglerxpumpkin reload from the Pumpkin console.
+# The offline backend trusts player names. Restrict access to trusted users.
 
-# ─── Mode 1: Standalone (default) ─────────────────────────
-# Gateway listens on a separate port (8081). Java clients use 25565,
-# browser clients use 8081. Two ports needed.
-
-listen_port = 8081
-backend_port = 25565
+# Default route: gateway on port 8081, offline Minecraft backend on loopback.
+# Use listen_address = "127.0.0.1" for local-only tests.
 listen_address = "0.0.0.0"
+listen_port = 8081
 backend_address = "127.0.0.1"
+backend_port = 25565
+# Hostname sent by the gateway in the Eagler backend handshake.
 server_address = "localhost"
-# ─────────────────────────────────────────────────────────
 
-# ─── Mode 2: Single-Port (for hosts that only allow 1 port) ─
-# Set listen_port = 25565, set backend_port = 25575 (or any unused port).
-# The server's [networking.java] section must listen on backend_port
-# (e.g., address = "127.0.0.1:25575"). The gateway REPLACES the
-# server's 25565 listener, routing both Java and browser clients.
-#
-# For your Pumpkin server's pumpkin.toml:
-#   [networking.java]
-#   address = "127.0.0.1:25575"    ← matches backend_port
-#   encryption = false
-#   online_mode = false
-#
-# Result: Java clients connect to 25565, browser clients also connect
-# to 25565. Only one port exposed on the host.
-#
-# Example for single-port:
-#   listen_port = 25565
-#   backend_port = 25575
-# ─────────────────────────────────────────────────────────
+# Single-port example: set listen_port = 25565 and backend_port = 25575.
+# In Pumpkin's pumpkin.toml, set [networking.java] address to
+# "127.0.0.1:25575", online_mode = false, and encryption = false.
+# Java TCP and Eaglercraft can both connect through the gateway on port 25565.
+# For the tested Gaius build, set directPluginPort to 25565 and enter
+# the configured backend port in Direct Connect.
 
-# Exact Minecraft protocol to accept when no range is configured.
-# 777 is Minecraft 26.3, the default standalone setup.
+# Default standalone protocol (Minecraft 26.3).
 minecraft_protocol = 777
-# Optional inclusive range of accepted client protocols. With Multiversion as
-# the translation proxy, this admits Eaglercraft clients for Minecraft 1.17+
-# (protocol 755) through 26.3 (777) in this example. Set both fields together.
-# Protocol regression coverage does not establish graphical client support;
-# see docs/TESTING.md and tests/compatibility/README.md in the repository.
-# Leave both unset for the exact-protocol-only default above.
+# For Multiversion, point backend_port at its loopback listener and set
+# both bounds together. This example admits Minecraft protocols 755 to 777.
 # min_minecraft_protocol = 755
 # max_minecraft_protocol = 777
-# Absolute deadline for HTTP/Eagler login (1..3600 seconds).
+
+# Absolute timeout for HTTP/Eagler login, in seconds (1 to 3600).
 handshake_timeout_secs = 30
-# Inactivity limit for all connections (1..86400 seconds).
+# Inactivity timeout for every connection, in seconds (1 to 86400).
 idle_timeout_secs = 300
+# Capacity is 1 to 256 active connections.
 max_connections = 64
+# Per source IP over a rolling minute. Zero disables it.
 connections_per_minute = 30
+# Log runtime counters every N seconds. Zero disables periodic reports.
 diagnostics_interval_secs = 60
+# Exact IPv4/IPv6 addresses or CIDR ranges. Blocks take precedence.
 ip_allowlist = []
 ip_blocklist = []
-# Enable /eaglernotify <username|*> <JSON> (operator level 2 by default).
-# Only clients negotiating notification support receive dynamic alerts.
+# Optional queued-output threshold for accepting new connections.
+# Omit it to disable the check. Use zero to refuse all new connections or
+# a threshold of at least 33554432 bytes (32 MiB).
+# max_memory_bytes = 33554432
+
+# Allow eaglernotify and eaglernotifyhide for negotiated Eagler V5 sessions.
+# The commands share a limit of 10 successful actions per rolling minute.
 dynamic_notifications = false
-# Optional V5 pause-menu link. Set both or leave both empty.
+
+# Optional V5 pause-menu link. Set both fields or leave both empty.
 pause_menu_button = ""
 pause_menu_url = ""
 # Optional V5 join notification. Leave all three text fields empty to disable.
@@ -66,14 +57,13 @@ notification_body = ""
 notification_source = ""
 notification_hide_after_secs = 10
 notification_expire_after_secs = 3600
-# Optional MOTD animation. Frames cycle on each MOTD query connection until
-# the close age is reached. Each entry is one or two lines separated by \n.
-# Leave motd_frames empty for the static MOTD above.
+
+# Server-list text, with an optional second line after \n.
+motd = "EaglerXPumpkin\nMinecraft 26.3"
+# Optional animation. Each entry is a frame. An empty list uses the static MOTD.
 motd_frames = []
 motd_interval_ms = 250
 motd_close_after_ms = 60000
-motd = "EaglerXPumpkin\nMinecraft 26.3"
-# Optional static MOTD icon: a non-animated 64x64 PNG base64 data URI.
-# Leave unset for the embedded project icon. URLs are not fetched or accepted.
-# The gateway decodes the PNG and sends a separate 16384-byte RGBA frame.
+# Optional non-animated 64x64 PNG base64 data URI for icon requests.
+# Omit it to use the embedded icon.
 # motd_icon = "data:image/png;base64,..."

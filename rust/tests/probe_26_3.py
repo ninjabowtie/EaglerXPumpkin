@@ -145,14 +145,14 @@ class GaiusClient(Client):
     """Gaius /tunnel: binary WebSocket messages carry a normal MC TCP stream."""
     path = "/tunnel"
 
-    def __init__(self, host, port):
+    def __init__(self, host, port, backend_port=25565):
         self.input = bytearray()
         self.compression = None
         super().__init__(host, port)
-        Client.send(self, json.dumps({"type": "connect", "host": host, "port": 25565}).encode(), 1)
+        Client.send(self, json.dumps({"type": "connect", "host": host, "port": backend_port}).encode(), 1)
         opcode, payload = self.receive_frame()
         connected = json.loads(payload)
-        assert opcode == 1 and connected == {"type": "connected", "host": host, "port": 25565}, connected
+        assert opcode == 1 and connected == {"type": "connected", "host": host, "port": backend_port}, connected
 
     def send(self, data, opcode=2):
         if opcode != 2:
@@ -242,6 +242,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8081)
+    parser.add_argument("--backend-port", type=int, default=25565,
+                        help="gateway's configured backend_port for the Gaius tunnel")
     parser.add_argument("--seconds", type=int, default=20)
     parser.add_argument("--name", default="PortProbe")
     parser.add_argument("--sustain", action="store_true",
@@ -251,7 +253,11 @@ def main():
     args = parser.parse_args()
     if args.seconds <= 0:
         parser.error("--seconds must be positive")
-    client = {"eagler": Client, "gaius": GaiusClient, "vanilla": VanillaClient}[args.transport](args.host, args.port)
+    if args.transport == "gaius":
+        client = GaiusClient(args.host, args.port, args.backend_port)
+    else:
+        client_type = {"eagler": Client, "vanilla": VanillaClient}[args.transport]
+        client = client_type(args.host, args.port)
     try:
         registries = client.login(args.name)
         counts = collections.Counter()

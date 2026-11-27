@@ -1,15 +1,11 @@
 # Documentation
 
-Project-level documents live here. READMEs stay next to the code they
-describe: the [root README](../README.md) introduces the project and the
-[rust README](../rust/README.md) covers build, configuration and the tested
-scope of the gateway.
-
-- [PUMPKIN_PORT_PLAN.md](PUMPKIN_PORT_PLAN.md): the Pumpkin port roadmap -
-  implemented architecture, completion status against the original plan, and
-  remaining work.
-
-- [TESTING.md](TESTING.md): native/Python checks, live protocol probes,
-  sustained mixed sessions, reconnects, health/fuzz checks and their limits.
-- [Test evidence and debugging](../tests/README.md): recorded results, client
-  inventory, captures, investigation notes and a reusable run template.
+| Guide | What it covers |
+| --- | --- |
+| [Project README](../README.md) | Installation overview, compatibility, and manual releases |
+| [Gateway setup](../rust/README.md) | Pumpkin installation, standalone and Multiversion routes, commands, and configuration |
+| [Example configuration](../rust/eagler.example.toml) | Defaults and optional settings for `eagler.toml` |
+| [Testing guide](TESTING.md) | Local checks, protocol probes, and reproducible host validation |
+| [Pumpkin port roadmap](PUMPKIN_PORT_PLAN.md) | Implemented features and remaining work |
+| [Test evidence](../tests/README.md) | Historical results, compatibility matrix, and the run template |
+| [November 27 release checks](../tests/results/2026-11-27-release-checks/README.md) | Local validation and tested binary hashes |

@@ -1,5 +1,8 @@
 # Mixed-client smoke run
 
+> This report describes a historical run. For the later local release
+> checks, see the [November 27, 2026 report](../2026-11-27-release-checks/README.md).
+
 Pass: 2026-11-18 UTC (2026-11-17 America/Los_Angeles). Four simulated offline
 identities concurrently passed login, teleport acknowledgement, chunk delivery,
 their own unique chat marker echo and a keepalive reply. The 26.3 cases also

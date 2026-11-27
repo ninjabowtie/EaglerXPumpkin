@@ -165,16 +165,32 @@ pub fn upgrade_response(request: &[u8]) -> Result<Vec<u8>, HandshakeError> {
         return Err(HandshakeError::NotWebSocket);
     }
     let request = std::str::from_utf8(request).map_err(|_| HandshakeError::NotWebSocket)?;
-    let mut lines = request.split("\r\n");
-    let words: Vec<_> = lines.next().unwrap_or("").split_whitespace().collect();
-    if words.len() != 3 || words[0] != "GET" || words[2] != "HTTP/1.1" {
+    let mut lines = request[..request.len() - 4].split("\r\n");
+    let mut words = lines.next().unwrap_or("").split(' ');
+    let method = words.next();
+    let target = words.next();
+    if method != Some("GET")
+        || !target
+            .is_some_and(|path| path.starts_with('/') && path.bytes().all(|b| b.is_ascii_graphic()))
+        || words.next() != Some("HTTP/1.1")
+        || words.next().is_some()
+    {
         return Err(HandshakeError::PlainHttp);
     }
     let mut key = None;
-    let (mut upgrade, mut connection, mut version, mut host) = (false, false, false, false);
-    for line in lines.filter(|line| !line.is_empty()) {
+    let (mut upgrade, mut connection) = (false, false);
+    let (mut version, mut host, mut content_length) = (None, None, None);
+    for line in lines {
         let (name, value) = line.split_once(':').ok_or(HandshakeError::NotWebSocket)?;
-        let value = value.trim();
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^`_|~".contains(&b))
+            || value.bytes().any(|b| b.is_ascii_control() && b != b'\t')
+        {
+            return Err(HandshakeError::NotWebSocket);
+        }
+        let value = value.trim_matches([' ', '\t']);
         if name.eq_ignore_ascii_case("sec-websocket-key") {
             if key.replace(value).is_some() {
                 return Err(HandshakeError::NotWebSocket);
@@ -186,17 +202,27 @@ pub fn upgrade_response(request: &[u8]) -> Result<Vec<u8>, HandshakeError> {
                 .split(',')
                 .any(|v| v.trim().eq_ignore_ascii_case("upgrade"));
         } else if name.eq_ignore_ascii_case("sec-websocket-version") {
-            version = value == "13";
+            if version.replace(value).is_some() {
+                return Err(HandshakeError::NotWebSocket);
+            }
         } else if name.eq_ignore_ascii_case("host") {
-            host = !value.is_empty();
+            if host.replace(value).is_some() || value.is_empty() {
+                return Err(HandshakeError::NotWebSocket);
+            }
+        } else if name.eq_ignore_ascii_case("content-length") {
+            if content_length.replace(value).is_some() || value != "0" {
+                return Err(HandshakeError::NotWebSocket);
+            }
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            return Err(HandshakeError::NotWebSocket);
         }
     }
     let key = key.ok_or(HandshakeError::NotWebSocket)?;
     // A canonical base64 encoding of a 16-byte nonce has 22 digits plus ==.
     if !upgrade
         || !connection
-        || !version
-        || !host
+        || version != Some("13")
+        || host.is_none()
         || key.len() != 24
         || !key.ends_with("==")
         || !key.as_bytes()[..22].iter().all(|b| B64.contains(b))
@@ -213,6 +239,8 @@ pub fn upgrade_response(request: &[u8]) -> Result<Vec<u8>, HandshakeError> {
 // ---------------------------------------------------------------------------
 
 const MAX_MESSAGE_SIZE: usize = 256 * 1024; // 256 KB per WebSocket message
+/// Maximum socket read size used by the gateway and allowed as decoder read-ahead.
+pub const DECODE_READ_SIZE: usize = 16 * 1024;
 
 pub const OP_CONT: u8 = 0x0;
 pub const OP_TEXT: u8 = 0x1;
@@ -253,7 +281,9 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn push(&mut self, bytes: &[u8]) -> Result<(), WsError> {
-        if self.buf.len() - self.offset + bytes.len() > MAX_MESSAGE_SIZE + 14 {
+        // One socket read may finish a maximum-size frame and begin the next.
+        let room = MAX_MESSAGE_SIZE + 14 + DECODE_READ_SIZE - (self.buf.len() - self.offset);
+        if bytes.len() > room {
             return Err(WsError::Protocol("receive buffer too large"));
         }
         if self.offset > 0 {
@@ -511,14 +541,15 @@ mod tests {
     }
 
     fn client_frame(opcode: u8, fin: bool, payload: &[u8]) -> Vec<u8> {
-        assert!(payload.len() < 126);
         let mask = [1, 2, 3, 4];
-        let mut frame = vec![
-            opcode | if fin { 0x80 } else { 0 },
-            0x80 | payload.len() as u8,
-        ];
-        frame.extend_from_slice(&mask);
-        frame.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+        let mut frame = encode_message(opcode, payload);
+        frame[0] = opcode | if fin { 0x80 } else { 0 };
+        frame[1] |= 0x80;
+        let header = frame.len() - payload.len();
+        for (index, byte) in frame[header..].iter_mut().enumerate() {
+            *byte ^= mask[index % mask.len()];
+        }
+        frame.splice(header..header, mask);
         frame
     }
 
@@ -578,19 +609,19 @@ mod tests {
     #[test]
     #[ignore = "manual coalesced-buffer performance measurement"]
     fn coalesced_batch_benchmark() {
-        let mask = [1u8, 2, 3, 4];
-        let mut frame = vec![0x82, 0xc0];
-        frame.extend_from_slice(&mask);
-        frame.extend((0..64).map(|i| 42 ^ mask[i % 4]));
-        let bytes = frame.repeat(10000);
+        let bytes = client_frame(OP_BIN, true, &[42; 64]).repeat(10000);
         let start = std::time::Instant::now();
         for _ in 0..3 {
             let mut decoder = Decoder::default();
-            decoder.push(&bytes).unwrap();
-            for _ in 0..10000 {
-                assert_eq!(decoder.next_message().unwrap().unwrap().payload, [42; 64]);
+            let mut decoded = 0;
+            for chunk in bytes.chunks(DECODE_READ_SIZE) {
+                decoder.push(chunk).unwrap();
+                while let Some(message) = decoder.next_message().unwrap() {
+                    assert_eq!(message.payload, [42; 64]);
+                    decoded += 1;
+                }
             }
-            assert!(decoder.next_message().unwrap().is_none());
+            assert_eq!(decoded, 10000);
         }
         eprintln!(
             "WebSocket 30000 coalesced 64-byte frames: {:?}",
@@ -681,6 +712,24 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn maximum_frame_and_following_frame_can_share_a_read() {
+        let payload = vec![42; MAX_MESSAGE_SIZE];
+        let frame = client_frame(OP_BIN, true, &payload);
+        let (prefix, last) = frame.split_at(frame.len() - 1);
+        let mut decoder = Decoder::default();
+        for chunk in prefix.chunks(DECODE_READ_SIZE) {
+            decoder.push(chunk).unwrap();
+            assert!(decoder.next_message().unwrap().is_none());
+        }
+        let mut bytes = last.to_vec();
+        bytes.extend_from_slice(&client_frame(OP_BIN, true, b"next"));
+        decoder.push(&bytes).unwrap();
+        assert_eq!(decoder.next_message().unwrap().unwrap().payload, payload);
+        assert_eq!(decoder.next_message().unwrap().unwrap().payload, b"next");
+        assert!(decoder.next_message().unwrap().is_none());
     }
 
     #[test]

@@ -46,13 +46,9 @@ pub struct Config {
     /// Optional 64x64 PNG data URI. None selects the embedded project icon.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub motd_icon: Option<String>,
-    /// Optional aggregate send-queue memory budget across all connections.
-    /// When set, new connections are refused once the running total of all
-    /// in-flight queued bytes exceeds this ceiling.  Two queued bytes streams
-    /// per connection (client_out + backend_out) plus per-message overhead
-    /// mean the theoretical maximum is roughly 2 × max_connections × 16 MiB.
-    /// The default is `None` (no global cap).  Set to 0 to enforce a hard
-    /// stop at zero bytes (effectively disables all queuing).
+    /// Optional admission threshold for aggregate queued output. New
+    /// connections are refused when queued bytes reach the threshold.
+    /// The default is `None`. Set to 0 to refuse all new connections.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_memory_bytes: Option<usize>,
 }

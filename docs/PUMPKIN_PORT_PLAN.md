@@ -6,9 +6,10 @@ A Rust WASM plugin for stock **Pumpkin Minecraft 26.3** (protocol **777**).
 The native development CLI shares the plugin's networking runtime.
 
 Verified on Pumpkin 0.2.2+26.3-26.60 with Gaius 26.3 portable v0.4.0-c263.
-The browser play test confirmed world loading, movement, chat, block breaking
-and placement. Both live transport probes also completed configuration,
-chunk streaming, returned chat and keepalive exchanges.
+The browser play test confirmed world loading, movement, chat, and block
+breaking and placement. The November 27 release checks passed mixed simulated
+sessions and reconnects on Pumpkin 0.2.2+26.3-26.60 with Multiversion 0.6.1.
+[Release checks](../tests/results/2026-11-27-release-checks/README.md)
 
 The original Phase 0 spike and Phase 1 core gateway are complete for this
 target. Later phases are partially adopted; the checklist below records the
@@ -70,9 +71,9 @@ remain deferred separately.
   upstream provenance and graphical acceptance remain pending.
 - [x] Select Multiversion as the companion translation dependency and document
   the loopback proxy setup. Local Multiversion 0.6.1 verification covered a
-  simulated 1.17 (protocol 755) Eagler play flow through the proxy — join,
-  teleport acknowledgement, keepalive round trip, chunk data and chat echo —
-  plus negotiation checks: the highest client-offered protocol is selected
+  simulated 1.17 (protocol 755) Eagler play through the proxy, including join,
+  teleport acknowledgement, keepalive, chunk data, and chat echo.
+  Negotiation checks confirmed the highest offered protocol is selected
   (offering 755/776/777 selects 777, offering 755/776 selects 776) and
   out-of-range offers receive the mismatch packet naming the accepted range.
   The existing 26.3 Eagler/Gaius probes still pass through the proxy and were
@@ -101,20 +102,11 @@ remain deferred separately.
   and chunk loading, movement/teleports, chat, inventory, block breaking and
   placement, entity interaction, keepalives, disconnect and reconnect. Check
   skins and optional UI features only where advertised.
-- [ ] Run mixed-client sessions and sustained tests alongside the existing
-  26.3 probes; retain Gaius tunnel and vanilla TCP regression checks.
-  Partial: the [recorded 2026-11-18 UTC run](../tests/results/2026-11-18-mixed-clients/summary.json)
-  passed simultaneous simulated Eagler 755, Eagler 777, Gaius tunnel 777 and
-  vanilla TCP 777 sessions through the existing gateway. All required login,
-  teleport, chunks, chat echo and keepalive responses. Reusable probes and
-  per-case evidence are in `tests/results/`. The subsequent
-  [sustained run](../tests/results/2026-11-18-mixed-sustained/README.md) kept
-  all four clients in play for 120 seconds each (seven keepalive replies per
-  client) and passed same-identity reconnect checks for all four. A separate
-  follow-up passed four MOTD queries and ten malformed-input attempts across
-  six vectors. Real graphical clients, longer measurements and fuzzing during
-  mixed play remain pending; the running translation plugin's exact
-  binary/version was not re-established for these runs.
+- [x] Run mixed simulated Eagler 755, Eagler 777, Gaius tunnel 777, and
+  vanilla TCP 777 sessions. The November 27 run passed 120 seconds for each
+  client and all four same-identity reconnects. It recorded binary hashes for
+  the gateway, Pumpkin, and Multiversion. Longer runs and graphical testing
+  remain open. [Release checks](../tests/results/2026-11-27-release-checks/README.md)
 - [ ] Publish tested matrix entries and installation instructions before marking
   individual versions supported. Add subsequent 1.17+ protocols incrementally;
   do not label the whole version range supported based on one passing client.
@@ -141,6 +133,9 @@ remain deferred separately.
 - Log periodic diagnostics: active/playing counts, lifetime peaks,
   accepted/closed/refused/filtered/rate-limited totals and socket throughput
   per second.
+- Register permission-checked status, diagnostics, and configuration reload
+  commands. Successful reloads close sessions and reuse unchanged listeners.
+  Failed validation or rebinding preserves the running gateway.
 - Cancel scheduled polling and close sockets on plugin unload.
 
 The plugin host requires WASI Preview 2. `network.loopback` restricts binds as well
@@ -204,8 +199,10 @@ marked done only for the 26.3 gateway; annotations record scope changes.
   considered.
 - [x] Static pause-menu external link and join notification, advertised only
   when configured and supported by the client.
-- [ ] Backend-driven notifications and message channels, including custom badge
-  icons and per-event delivery.
+- [x] Operator-controlled dynamic notification badges, including targeted or
+  broadcast show and dismiss commands with a shared rate limit.
+- [ ] Automatic event-driven notifications, custom badge icons, and arbitrary
+  client/backend message channels.
 - [x] MOTD animations. Text frames cycle on the query connection with the
   configured interval and are force-closed after the max age, matching
   EaglerMOTD's interval/close_socket_after mechanics and disabling the
@@ -268,9 +265,8 @@ marked done only for the 26.3 gateway; annotations record scope changes.
   captures, a scripted browser join, a graphical vanilla Java client, and a
   longer mixed-client run with concurrent fuzzing. Keep exact component
   versions and binary hashes with the evidence.
-- Port optional Eagler features as needed: notifications and pause menu
-  extensions. Advertise capabilities only when their implementation is
-  available.
+- Expand optional Eagler features where needed, including automatic
+  notifications and pause menu extensions. Advertise implemented capabilities.
 - Deliver the [planned 1.17+ Eaglercraft compatibility work](#planned-eaglercraft-117-client-support)
   incrementally, relying on Multiversion and a tested client matrix.
   Pre-1.17 support remains deferred.

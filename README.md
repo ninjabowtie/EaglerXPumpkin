@@ -1,93 +1,69 @@
 # EaglerXPumpkin
 
+EaglerXPumpkin is a Rust WebSocket gateway for Pumpkin Minecraft 26.3. It ships
+as a WASI Preview 2 plugin and includes a native CLI for development.
+
 > [!WARNING]
-> This project adapts Minecraft networking for browser compatibility. It does not bypass Minecraft authentication or automatically change the server’s authentication settings. The current implementation requires a backend configured for offline mode.
+> The gateway requires an offline-mode backend. Player names are self-reported.
+> Restrict access to trusted users and run administrative commands from the
+> server console.
 
-A Rust WebSocket gateway for **Pumpkin Minecraft 26.3**, distributed as a
-WASI Preview 2 plugin. Includes a native CLI for development.
+## Install
 
-Tested with **Pumpkin 0.2.2+26.3-26.60** and **Gaius 26.3 portable
-v0.4.0-c263**: world loading, movement, text chat, breaking and placing blocks
-work in the browser. The gateway also implements the Eagler handshake transport.
-
-## Companion plugin: Multiversion
-
-Install [Multiversion](https://market.pumpkinmc.org/plugin/s7e5Nz2f-multiversion) alongside
-EaglerXPumpkin for the intended multi-version server setup. EaglerXPumpkin
-relies on Multiversion for Minecraft protocol translation when accepting
-1.17+ client protocols. EaglerXPumpkin handles WebSocket/Eagler transport,
-negotiation and login; Multiversion translates the Minecraft stream for
-Pumpkin.
-
-See the [companion setup](rust/README.md#multiversion-companion-setup) for routing
-and configuration. The gateway now negotiates client protocols inside the
-configured range, but no 1.17+ Eaglercraft client has been verified graphically
-yet; per-client testing and matrix entries remain open. The existing
-same-version gateway can still run on its own.
-
-## Client support status
-
-The gateway negotiates **Eaglercraft clients for Minecraft 1.17 and newer**
-when `min_minecraft_protocol`/`max_minecraft_protocol` are configured: it picks
-the highest client-offered protocol in the range and injects the
-version-correct login packet. This does not yet mean every 1.17+ client works
-end to end: compatibility depends on Multiversion translating the client's
-protocol for Pumpkin, and each client build still needs graphical
-verification before being called supported. The currently verified graphical
-scope remains the 26.3 setup above. See the
-[1.17+ compatibility plan](docs/PUMPKIN_PORT_PLAN.md#planned-eaglercraft-117-client-support)
-for translation requirements, milestones and acceptance checks.
-
-## Testing and recorded results
-
-Automated session regressions cover protocols 755–777. Recorded live tests
-passed simultaneous simulated Eagler 1.17, Eagler 26.3, Gaius tunnel 26.3 and
-vanilla TCP sessions, followed by 120-second sessions and same-identity
-reconnects. A separate listener-health/malformed-input phase also passed.
-These results extend protocol coverage; graphical older-client support remains
-unverified. The exact translator binary/version was not re-established for
-the new runs.
-
-See the [testing guide](docs/TESTING.md) for commands and scope, and
-[`tests/`](tests/README.md) for results, client hashes and debugging notes.
-
-## Build
-
-Install stable Rust and the WASI Preview 2 target, then run from the repository root:
+From the repository root, build with Rust and the WASI Preview 2 target. The
+release workflow pins Rust 1.100.0.
 
 ```sh
 rustup target add wasm32-wasip2
 ./rust/build.sh
 ```
 
-Install `rust/dist/EaglerXPumpkin.wasm` in Pumpkin's `plugins/` folder.
-See [setup and configuration](rust/README.md) for offline-mode settings,
-permissions, connection addresses and verification commands.
+Copy `rust/dist/EaglerXPumpkin.wasm` into Pumpkin's `plugins/` directory. On
+first load, the plugin creates `plugins/data/eaglerx-pumpkin/eagler.toml`.
+The [setup guide](rust/README.md) covers permissions, the offline backend,
+listener addresses, and reload commands. Use the
+[example configuration](rust/eagler.example.toml) for available settings.
 
-For the tested Gaius client, connect to **127.0.0.1:25565** using an offline
-profile. Gaius automatically uses the plugin's WebSocket listener on port 8081.
+## Connect
+
+| Client | Default connection for a local test |
+| --- | --- |
+| Eaglercraft | Use `ws://127.0.0.1:8081/` |
+| Gaius 26.3 | Direct Connect to `127.0.0.1:25565`. Gaius opens the WebSocket tunnel on port `8081`. |
+| Java TCP | Use `127.0.0.1:8081` to pass through the gateway, or connect directly to the Java listener. |
+
+A standalone installation defaults to Minecraft protocol 777 (26.3). For
+mixed Minecraft versions, route the gateway to Multiversion on loopback and set
+both protocol bounds. The gateway selects the highest offered protocol in that
+range for Eagler login. Multiversion translates the Minecraft stream. See the
+[companion setup](rust/README.md#multiversion-companion-setup).
+
+## Verified compatibility
+
+A prior browser play test with Gaius 26.3 portable v0.4.0-c263 and Pumpkin
+0.2.2+26.3-26.60 covered world loading, movement, chat, and breaking and placing
+blocks.
+
+The November 27, 2026 local checks used Pumpkin 0.2.2+26.3-26.60 and Multiversion
+0.6.1. Simulated Eagler 1.17, Eagler 26.3, Gaius tunnel 26.3, and vanilla TCP
+26.3 passed concurrent 120-second sessions and same-identity reconnects.
+Graphical verification of individual Eaglercraft builds remains open. See the
+[release checks](tests/results/2026-11-27-release-checks/README.md) and
+[client compatibility matrix](tests/compatibility/README.md).
 
 ## Project layout
 
-- `rust/crates/eagler-ws`: incremental WebSocket framing and HTTP upgrades.
-- `rust/crates/eaglerx-pumpkin`: Pumpkin lifecycle, configuration, Eagler login,
-  Minecraft compression, Gaius tunnel and shared networking runtime.
-- `rust/tests`: live protocol probes and test runners.
-- [`tests/`](tests/README.md): recorded results, compatibility information, captures and debugging notes.
-- [Roadmap](docs/PUMPKIN_PORT_PLAN.md): current scope and future work.
-
-## Attribution
-
-The Eagler handshake implementation is ported from
-[lax1dude's EaglerXServer](https://github.com/lax1dude/eaglerxserver).
-Original copyright and license notices are retained in [LICENSE](LICENSE) and
-ported source files. The legacy Java/Paper implementation remains available in
-this repository's Git history; it is no longer part of the active build.
+- `rust/crates/eagler-ws` contains the WebSocket codec and HTTP upgrade logic.
+- `rust/crates/eaglerx-pumpkin` contains the plugin, native CLI, configuration,
+  session handling, and shared networking runtime.
+- `rust/tests` contains executable probes and Python tests.
+- [Documentation](docs/README.md) links to setup, testing, and the roadmap.
+- [Test evidence](tests/README.md) links to recorded results and client artifacts.
 
 ## Manual releases
 
-On GitHub, open **Actions → Manual release → Run workflow**, select `main`,
-enter a version, and choose **stable**, **beta**, or **alpha**.
+On GitHub, open **Actions**, select **Manual release**, then choose **Run
+workflow** on `main`. Enter a version and select a channel.
 
 | Version input | Channel | Release tag |
 | --- | --- | --- |
@@ -95,18 +71,24 @@ enter a version, and choose **stable**, **beta**, or **alpha**.
 | `0.2.0` | beta | `v0.2.0-beta.1` |
 | `0.2.0-alpha.2` | alpha | `v0.2.0-alpha.2` |
 
-The workflow runs Rust checks and release-input tests, then builds the
-platform-independent WASM plugin. Live compatibility probes require the
-separate server setup in the [testing guide](docs/TESTING.md).
-Each release includes `EaglerXPumpkin.wasm`, a zip with setup instructions,
-license and example configuration, and `SHA256SUMS`. Beta and alpha releases
-are marked as prereleases; stable releases are marked as latest.
+The workflow runs the Python suite, Rust tests, formatting checks, and native
+and WASI Clippy before building. Live Pumpkin and client checks run separately.
+Release assets include the WASM plugin, a ZIP with setup docs, example config,
+license and build metadata, and `SHA256SUMS`. Verify the downloaded assets with
+`sha256sum --check SHA256SUMS` from their directory.
 
-The selected version is embedded in the plugin during the build. Stable
-releases commit and push a `chore(release): vX.Y.Z` version bump, then tag that
-commit. Beta and alpha releases tag the already-built commit and never write to
-`main`. Existing tags and releases are never overwritten, and a failed publish
-removes the tag it created.
-Releases only run manually; pushing commits does not publish one.
+The build embeds the chosen version. Stable runs verify the stamped source
+tree, push the version bump to `main`, and tag the resulting commit. Beta and
+alpha runs tag the selected source commit and publish a prerelease. Existing
+tags and releases are rejected. If publishing fails after creating a tag, the
+workflow attempts to clean up the tag and release. A stable version bump may
+already be on `main` by that point.
 
-**Made with the help of artificial intelligence**
+## Attribution
+
+The Eagler handshake is ported from
+[lax1dude's EaglerXServer](https://github.com/lax1dude/eaglerxserver).
+See [LICENSE](LICENSE) and the ported sources for copyright and license notices.
+The former Java/Paper implementation is available in Git history.
+
+Made with the help of artificial intelligence.

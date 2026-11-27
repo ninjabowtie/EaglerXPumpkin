@@ -1,5 +1,8 @@
 # Dev review and regression testing
 
+> This report describes a historical run. For the later local release
+> checks, see the [November 27, 2026 report](../../../../tests/results/2026-11-27-release-checks/README.md).
+
 Reviewed `dev` at `b74eb991fbb3e44e990eebe8311c06d3b0ee9487` against
 `origin/main` at `c2d902241f231c5c2915a85441eba2aae046c58b` on 2026-11-18
 America/Los_Angeles (2026-11-19 UTC). Remote branch tips were checked and matched.

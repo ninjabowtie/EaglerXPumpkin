@@ -58,7 +58,9 @@ impl<'a> Reader<'a> {
     }
     pub fn short(&mut self) -> Result<u16> {
         Ok(u16::from_be_bytes(
-            self.take(2)?.try_into().expect("Reader::short needs exactly 2 bytes"),
+            self.take(2)?
+                .try_into()
+                .expect("Reader::short needs exactly 2 bytes"),
         ))
     }
     pub fn int(&mut self) -> Result<i32> {
@@ -152,26 +154,26 @@ impl Codec {
             let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
             encoder.write_all(packet).map_err(|e| e.to_string())?;
             let compressed = encoder.finish().map_err(|e| e.to_string())?;
-            let mut data = Vec::with_capacity(compressed.len() + 5);
-            varint(&mut data, packet.len() as i32);
-            data.extend(compressed);
-            if data.len() > MAX_PACKET {
+            let mut size = Vec::with_capacity(5);
+            varint(&mut size, packet.len() as i32);
+            let data_len = size.len() + compressed.len();
+            if data_len > MAX_PACKET {
                 return Err("encoded Minecraft packet exceeds wire size limit".into());
             }
-            let mut framed = Vec::with_capacity(data.len() + 5);
-            varint(&mut framed, data.len() as i32);
-            framed.extend(data);
+            let mut framed = Vec::with_capacity(data_len + 5);
+            varint(&mut framed, data_len as i32);
+            framed.extend_from_slice(&size);
+            framed.extend_from_slice(&compressed);
             Ok(framed)
         } else {
-            let mut data = Vec::with_capacity(packet.len() + 5);
-            data.push(0);
-            data.extend_from_slice(packet);
-            if data.len() > MAX_PACKET {
+            let data_len = packet.len() + 1;
+            if data_len > MAX_PACKET {
                 return Err("encoded Minecraft packet exceeds wire size limit".into());
             }
-            let mut framed = Vec::with_capacity(data.len() + 5);
-            varint(&mut framed, data.len() as i32);
-            framed.extend(data);
+            let mut framed = Vec::with_capacity(data_len + 5);
+            varint(&mut framed, data_len as i32);
+            framed.push(0);
+            framed.extend_from_slice(packet);
             Ok(framed)
         }
     }
@@ -199,9 +201,7 @@ fn decode_body(data: &[u8], compression: Option<usize>) -> Result<Vec<u8>> {
     // which catches compression-bomb payloads well before memory exhaustion.
     let compressed_body = data.len() - offset;
     if compressed_body > 0 && size as usize > compressed_body * 256 {
-        return Err(
-            "compressed packet would decompress to an unreasonable size".into(),
-        );
+        return Err("compressed packet would decompress to an unreasonable size".into());
     }
     let mut decoder = Decompress::new(true);
     let mut out = Vec::with_capacity(size as usize + 1);

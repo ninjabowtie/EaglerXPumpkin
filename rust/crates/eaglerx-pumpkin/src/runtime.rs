@@ -17,7 +17,12 @@ const MAX_TUNNEL_FRAME: usize = 1024 * 1024; // 1 MB per tunnel binary frame
 /// Traffic resets only the inactivity timer; a partial handshake cannot extend
 /// its absolute deadline by dripping bytes. Raw relays and animated queries
 /// are exempt from the handshake deadline, but still have an inactivity limit.
-pub(crate) fn connection_timed_out(cfg: &Config, age: Duration, idle: Duration, handshaking: bool) -> bool {
+pub(crate) fn connection_timed_out(
+    cfg: &Config,
+    age: Duration,
+    idle: Duration,
+    handshaking: bool,
+) -> bool {
     idle >= Duration::from_secs(cfg.idle_timeout_secs)
         || handshaking && age >= Duration::from_secs(cfg.handshake_timeout_secs)
 }
@@ -268,28 +273,13 @@ impl Connection {
             }
         }
         for message in std::mem::take(&mut self.session.client_output) {
-            if self.client_out.push(&ws::encode_message(message.opcode, &message.payload)).is_err()
-            {
-                // Non-failure packets get silently dropped when the queue is
-                // full — that's acceptable since the peer should slow down.
-                // Failure packets (0xff) are special: if they can't be delivered
-                // the client won't see the disconnect reason.  Log it so
-                // operators can spot persistent backpressure.
-                if self.session.disconnect_reason_dropped() {
-                    warn!(
-                        "could not deliver disconnect reason to {}: send queue full",
-                        self.peer
-                    );
-                }
-            }
+            self.client_out
+                .push(&ws::encode_message(message.opcode, &message.payload))?;
         }
         self.backend_out
             .push(&std::mem::take(&mut self.session.backend_output))?;
         if self.session.closing {
-            // When closing, a full send queue is tolerable — the TCP connection
-            // will be torn down regardless, so the client may not see the close
-            // frame.  We skip the error rather than failing the step.
-            let _ = self.close_ws(1000);
+            self.close_ws(1000)?;
         }
         Ok(())
     }
@@ -410,7 +400,8 @@ impl Connection {
                     .filter(|v| {
                         !v.is_empty()
                             && v.len() <= 255
-                            && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+                            && v.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
                     })
                     .ok_or_else(|| io::Error::other("invalid tunnel host"))?;
                 let port = control.get("port").and_then(|v| v.as_u64());
@@ -469,7 +460,7 @@ impl Connection {
         if let Some(since) = self.closing {
             return Ok(self.client_out.len() > 0 && since.elapsed() < Duration::from_secs(5));
         }
-        let mut buffer = [0u8; 16384];
+        let mut buffer = [0u8; ws::DECODE_READ_SIZE];
         let mut read = 0;
         while !self.client_eof
             && read < IO_BUDGET
@@ -601,15 +592,58 @@ pub struct Runtime {
 }
 impl Runtime {
     pub fn bind(config: Config) -> io::Result<Self> {
+        let ip_filter = Self::validate_config(&config)?;
+        let listener = Self::bind_listener(&config)?;
+        let runtime = Self {
+            listener,
+            rate_limit: RateLimit::new(config.connections_per_minute),
+            ip_filter,
+            stats: Stats::new(Duration::from_secs(config.diagnostics_interval_secs)),
+            config,
+            connections: Vec::new(),
+            skins: SkinStore::default(),
+        };
+        runtime.log_listener();
+        Ok(runtime)
+    }
+
+    /// Apply validated settings and close existing sessions. An unchanged bind
+    /// address keeps its listener. A failed rebind leaves the gateway running.
+    pub fn reload(&mut self, config: Config) -> io::Result<()> {
+        let ip_filter = Self::validate_config(&config)?;
+        let address = config.listen_addr();
+        if address != self.config.listen_addr() && address != self.local_addr()? {
+            self.listener = Self::bind_listener(&config)?;
+        }
+        self.connections.clear();
+        self.skins = SkinStore::default();
+        self.rate_limit = RateLimit::new(config.connections_per_minute);
+        self.stats = Stats::new(Duration::from_secs(config.diagnostics_interval_secs));
+        self.config = config;
+        self.ip_filter = ip_filter;
+        self.log_listener();
+        Ok(())
+    }
+
+    fn validate_config(config: &Config) -> io::Result<IpFilter> {
         config.validate().map_err(io::Error::other)?;
-        let ip_filter = IpFilter::parse(&config.ip_allowlist, &config.ip_blocklist)
-            .map_err(io::Error::other)?;
+        IpFilter::parse(&config.ip_allowlist, &config.ip_blocklist).map_err(io::Error::other)
+    }
+
+    fn bind_listener(config: &Config) -> io::Result<TcpListener> {
         let listener = TcpListener::bind(config.listen_addr())?;
         listener.set_nonblocking(true)?;
+        listener.local_addr()?;
+        Ok(listener)
+    }
+
+    fn log_listener(&self) {
+        let config = &self.config;
         let (min_protocol, max_protocol) = config.minecraft_protocol_range();
+        let address = self.local_addr().unwrap_or_else(|_| config.listen_addr());
         info!(
             "Eagler listener on {} -> {} (MC protocols {}-{}, {} connections/minute per address)",
-            listener.local_addr()?,
+            address,
             config.backend_addr(),
             min_protocol,
             max_protocol,
@@ -631,15 +665,6 @@ impl Runtime {
                 config.ip_blocklist.len()
             );
         }
-        Ok(Self {
-            listener,
-            rate_limit: RateLimit::new(config.connections_per_minute),
-            ip_filter,
-            stats: Stats::new(Duration::from_secs(config.diagnostics_interval_secs)),
-            config,
-            connections: Vec::new(),
-            skins: SkinStore::default(),
-        })
     }
     /// Compute the total queued bytes across all connections' send queues.
     fn current_memory(&self) -> usize {
@@ -704,7 +729,6 @@ impl Runtime {
     pub fn local_addr(&self) -> io::Result<std::net::SocketAddr> {
         self.listener.local_addr()
     }
-    /// One bounded scheduler invocation. All sockets retain partial I/O state.
     /// Returns a reference to the loaded configuration.
     pub fn config(&self) -> &Config {
         &self.config
@@ -717,7 +741,10 @@ impl Runtime {
 
     /// Returns the number of connections actively playing (fully logged in).
     pub fn playing_count(&self) -> usize {
-        self.connections.iter().filter(|c| c.session.is_playing()).count()
+        self.connections
+            .iter()
+            .filter(|c| c.session.is_playing())
+            .count()
     }
 
     /// Returns the total queued bytes across all connections' send queues.
@@ -760,7 +787,7 @@ impl Runtime {
         self.stats.peak_playing
     }
 
-    /// Returns the number of unique active players (by username).
+    /// Returns the unique usernames of active Eagler players.
     pub fn active_players(&self) -> Vec<&str> {
         let mut names: Vec<&str> = self
             .connections
@@ -780,6 +807,7 @@ impl Runtime {
         names
     }
 
+    /// One bounded scheduler invocation. All sockets retain partial I/O state.
     pub fn poll(&mut self) {
         let now = Instant::now();
         match self.listener.accept() {
@@ -795,19 +823,15 @@ impl Runtime {
                     self.stats.rate_limited += 1;
                     warn!("rate-limited connection from {peer}");
                 } else {
-                    if let Some(budget) = self.config.max_memory_bytes
-                        && self.current_memory() > budget
-                    {
-                        self.stats.refused += 1;
-                        warn!(
-                            "refused connection from {peer}: global memory budget \
-                             {budget} bytes exceeded (current {})",
-                            self.current_memory()
-                        );
-                        if client.shutdown(Shutdown::Both).is_err() {
-                            debug!("failed to shutdown budget-refused connection from {peer}");
+                    if let Some(budget) = self.config.max_memory_bytes {
+                        let queued = self.current_memory();
+                        if queued >= budget {
+                            self.stats.refused += 1;
+                            warn!(
+                                "refused connection from {peer}: queued bytes {queued} reached budget {budget}"
+                            );
+                            break 'accept;
                         }
-                        break 'accept;
                     }
                     match Connection::new(client, peer) {
                         Ok(connection) => {
@@ -926,6 +950,75 @@ mod tests {
         connection.session.backend_output.clear();
         connection.session.connect_requested = false;
         (connection, peer)
+    }
+
+    #[test]
+    fn reload_reuses_the_listener_and_failed_rebind_keeps_sessions() {
+        let mut runtime = Runtime::bind(Config {
+            listen_address: Ipv4Addr::LOCALHOST.into(),
+            listen_port: 0,
+            ..Config::default()
+        })
+        .unwrap();
+        let address = runtime.local_addr().unwrap();
+        let peer = TcpStream::connect(address).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        runtime.poll();
+        // The listener is nonblocking, so a client that just finished connect()
+        // may not yet be in the backlog on the first poll. The scheduler polls
+        // continuously in production, so keep polling (briefly) until accepted.
+        for _ in 0..200 {
+            if runtime.connection_count() >= 1 {
+                break;
+            }
+            runtime.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(runtime.connection_count(), 1);
+
+        let busy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut config = runtime.config().clone();
+        config.listen_port = busy.local_addr().unwrap().port();
+        config.motd = "Updated".into();
+        assert_eq!(
+            runtime.reload(config.clone()).unwrap_err().kind(),
+            ErrorKind::AddrInUse
+        );
+        assert_eq!(runtime.local_addr().unwrap(), address);
+        assert_eq!(runtime.connection_count(), 1);
+        assert_ne!(runtime.config().motd, "Updated");
+
+        config.listen_port = address.port();
+        runtime.reload(config).unwrap();
+        assert_eq!(runtime.local_addr().unwrap(), address);
+        assert_eq!(runtime.connection_count(), 0);
+        assert_eq!(runtime.config().motd, "Updated");
+        assert_eq!((&peer).read(&mut [0]).unwrap(), 0);
+
+        let _fresh = TcpStream::connect(address).unwrap();
+        for _ in 0..200 {
+            if runtime.connection_count() >= 1 {
+                break;
+            }
+            runtime.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(runtime.connection_count(), 1);
+    }
+
+    #[test]
+    fn zero_queue_budget_refuses_connections_even_when_idle() {
+        let mut runtime = Runtime::bind(Config {
+            listen_address: Ipv4Addr::LOCALHOST.into(),
+            listen_port: 0,
+            max_memory_bytes: Some(0),
+            ..Config::default()
+        })
+        .unwrap();
+        let _peer = TcpStream::connect(runtime.local_addr().unwrap()).unwrap();
+        runtime.poll();
+        assert_eq!(runtime.refused(), 1);
+        assert_eq!(runtime.connection_count(), 0);
     }
 
     #[test]
@@ -1162,8 +1255,8 @@ mod tests {
     /// blocker (commit 1651228 fixed the idempotent permission registration).
     #[test]
     fn notification_reload_lifecycle_does_not_crash_listener() {
-        use std::io::Read;
         use crate::notifications::Notification;
+        use std::io::Read;
 
         let cfg = Config {
             listen_port: 0,
@@ -1227,7 +1320,12 @@ mod tests {
         let dismiss = crate::notifications::DismissNotification {
             id: request2.id.clone(),
         };
-        assert_eq!(second.dismiss_notification("ReloadTest2", &dismiss).unwrap(), 1);
+        assert_eq!(
+            second
+                .dismiss_notification("ReloadTest2", &dismiss)
+                .unwrap(),
+            1
+        );
         second.poll();
 
         // Verify the dismiss frame: opcode 0x82 (text WebSocket message).
@@ -1236,7 +1334,7 @@ mod tests {
         assert_eq!(hidden[0], 0x82, "websocket text frame opcode");
         // The dismiss frame must contain the notification opcode (0xee).
         assert!(
-            hidden[2..].iter().any(|&b| b == 0xee),
+            hidden[2..].contains(&0xee),
             "notification opcode (0xee) missing from dismiss frame"
         );
     }
@@ -1274,9 +1372,7 @@ mod tests {
 
             let mut store = SkinStore::default();
             // Version handshake (24 bytes): brand length is always 4.
-            let mut payload = vec![
-                0x01, 0x02, 0x00, 0x01, 0x00, 0x05, 0x00, 0x01, 0x03, 0x09,
-            ];
+            let mut payload = vec![0x01, 0x02, 0x00, 0x01, 0x00, 0x05, 0x00, 0x01, 0x03, 0x09];
             payload.push(name.len() as u8); // brand length (4)
             payload.extend_from_slice(name.as_bytes());
             payload.extend_from_slice(b"\x01x\x00\x00");

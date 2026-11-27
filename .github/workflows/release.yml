@@ -60,8 +60,8 @@ jobs:
             exit 1
           fi
 
-      - name: Test release input handling
-        run: python3 -m unittest discover -s rust/tests -p 'test_release.py' -v
+      - name: Run Python tests
+        run: python3 -m unittest discover -s rust/tests -v
 
       - name: Validate release version
         id: version
@@ -175,28 +175,37 @@ jobs:
           cp rust/eagler.example.toml rust/dist/eagler.example.toml
           # Include referenced docs so the ZIP is self-contained.
           [ -d docs ] && cp -r docs rust/dist/
-          # Generate a release-ready README: replace internal file-path links
-          # with GitHub repo URLs at the release tag so the archive is
-          # browsable standalone but still points to the canonical source.
+          # Link bundled files locally and point other repository links at the release tag.
           python3 - <<'PY'
-          import os, re
-          from pathlib import Path
-          readmd = Path('rust/dist/README.md').read_text()
-          tag = os.environ.get('RELEASE_TAG', '')
-          repo = os.environ.get('GH_REPO', '')
-          patterns = [
-              (r'\.\./docs/([^#]+)(?:#(.+))?',
-               lambda m: f'[docs/{m.group(1)}](https://github.com/{repo}/blob/{tag}/docs/{m.group(1)}{"#" + m.group(2) if m.group(2) else ""})'),
-              (r'\.\./tests/([^#]+)(?:#(.+))?',
-               lambda m: f'[tests/{m.group(1)}](https://github.com/{repo}/blob/{tag}/tests/{m.group(1)}{"#" + m.group(2) if m.group(2) else ""})'),
-              (r'crates/([^#]+?\.rs)(?:#(.+))?',
-               lambda m: f'[source {m.group(1)}](https://github.com/{repo}/blob/{tag}/rust/{m.group(1)}{"#" + m.group(2) if m.group(2) else ""})'),
-              (r'tests/results/([^#]+?/README\.md)',
-               lambda m: f'[result docs ({m.group(1)})](https://github.com/{repo}/blob/{tag}/rust/tests/results/{m.group(1)})'),
-          ]
-          for pat, repl in patterns:
-              readmd = re.sub(pat, repl, readmd)
-          Path('rust/dist/README.md').write_text(readmd)
+          import os
+          import posixpath
+          import re
+          from pathlib import Path, PurePosixPath
+
+          dist = Path('rust/dist')
+          bundled = {'rust/README.md': 'README.md', 'rust/eagler.example.toml': 'eagler.example.toml'}
+          bundled.update({p.as_posix(): p.as_posix() for p in Path('docs').rglob('*.md')})
+          source = f"https://github.com/{os.environ['GH_REPO']}/blob/{os.environ['RELEASE_TAG']}"
+
+          for original, packaged in bundled.items():
+              if not packaged.endswith('.md'):
+                  continue
+
+              def rewrite(match):
+                  target = match[1]
+                  if target.startswith(('#', '/')) or ':' in target:
+                      return match[0]
+                  path, marker, anchor = target.partition('#')
+                  path = posixpath.normpath(str(PurePosixPath(original).parent / path))
+                  destination = bundled.get(path)
+                  if destination:
+                      destination = posixpath.relpath(destination, str(PurePosixPath(packaged).parent))
+                  else:
+                      destination = f'{source}/{path}'
+                  return f']({destination}{marker}{anchor})'
+
+              dest = dist / packaged
+              dest.write_text(re.sub(r'\]\(([^)\s]+)\)', rewrite, dest.read_text()))
           PY
           # Also produce the release metadata.
           python3 - <<'PY2'
@@ -212,9 +221,8 @@ jobs:
           }, indent=2) + '\n')
           PY2
           cd rust/dist
-          zip "EaglerXPumpkin-$RELEASE_VERSION.zip" \
-            EaglerXPumpkin.wasm LICENSE README.md eagler.example.toml release.json \
-            $( [ -d docs ] && echo docs )
+          zip -r "EaglerXPumpkin-$RELEASE_VERSION.zip" \
+            EaglerXPumpkin.wasm LICENSE README.md eagler.example.toml release.json docs
           sha256sum EaglerXPumpkin.wasm "EaglerXPumpkin-$RELEASE_VERSION.zip" > SHA256SUMS
 
       - name: Store release assets

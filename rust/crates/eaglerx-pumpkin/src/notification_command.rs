@@ -14,11 +14,14 @@ use pumpkin_plugin_api::{
     permission::{Permission, PermissionDefault, PermissionLevel},
     text::TextComponent,
 };
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
 
 const PERMISSION: &str = "eaglerx-pumpkin:command.notify";
-const NOTIFY_RATE_LIMIT: u32 = 10; // max notifications per operator per minute
+const NOTIFY_RATE_LIMIT: usize = 10;
 const NOTIFY_RATE_WINDOW: Duration = Duration::from_secs(60);
 
 pub fn register(context: &Context, runtime: Arc<Mutex<Option<Runtime>>>) -> Result<(), String> {
@@ -35,6 +38,7 @@ pub fn register(context: &Context, runtime: Arc<Mutex<Option<Runtime>>>) -> Resu
     {
         return Err(format!("permission registration failed: {e}"));
     }
+    let sends = Arc::new(Mutex::new(VecDeque::new()));
     for (name, dismiss) in [("eaglernotify", false), ("eaglernotifyhide", true)] {
         let command = Command::new(
             &[name.into()],
@@ -42,11 +46,12 @@ pub fn register(context: &Context, runtime: Arc<Mutex<Option<Runtime>>>) -> Resu
         );
         let make_json = |broadcast| {
             CommandNode::argument("notification", &ArgumentType::String(StringType::Greedy))
-                .execute(make_handler(
-                    Arc::clone(&runtime),
+                .execute(Handler {
+                    runtime: Arc::clone(&runtime),
                     dismiss,
                     broadcast,
-                ))
+                    sends: Arc::clone(&sends),
+                })
         };
         let broadcast = CommandNode::literal("*").then(make_json(true));
         let target = CommandNode::argument("target", &ArgumentType::String(StringType::SingleWord))
@@ -57,50 +62,11 @@ pub fn register(context: &Context, runtime: Arc<Mutex<Option<Runtime>>>) -> Resu
     Ok(())
 }
 
-/// Per-operator notification rate limiter. Tracks the count of recent sends
-/// and an approximate expiration for the oldest slot, pruned periodically.
-struct NotifyRate {
-    limit: u32,
-    slots: Vec<Instant>,
-}
-
-impl NotifyRate {
-    fn new(limit: u32) -> Self {
-        Self { limit, slots: Vec::new() }
-    }
-
-    /// Returns true if the send is allowed, false if rate-limited.
-    fn allow(&mut self, now: Instant) -> bool {
-        // Drop expired slots.
-        while self.slots.first().is_some_and(|&t| now.duration_since(t) >= NOTIFY_RATE_WINDOW) {
-            self.slots.remove(0);
-        }
-        if self.slots.len() >= self.limit as usize {
-            return false;
-        }
-        self.slots.push(now);
-        true
-    }
-}
-
 struct Handler {
     broadcast: bool,
     dismiss: bool,
     runtime: Arc<Mutex<Option<Runtime>>>,
-    rate_limit: Arc<Mutex<Option<NotifyRate>>>,
-}
-
-fn make_handler(
-    runtime: Arc<Mutex<Option<Runtime>>>,
-    dismiss: bool,
-    broadcast: bool,
-) -> Handler {
-    Handler {
-        runtime,
-        dismiss,
-        broadcast,
-        rate_limit: Arc::new(Mutex::new(Some(NotifyRate::new(NOTIFY_RATE_LIMIT)))),
-    }
+    sends: Arc<Mutex<VecDeque<Instant>>>,
 }
 
 fn failure(message: &str) -> CommandError {
@@ -116,19 +82,6 @@ impl CommandHandler for Handler {
     ) -> Result<i32, CommandError> {
         if !sender.has_permission(&server, PERMISSION) {
             return Err(CommandError::PermissionDenied);
-        }
-        // Check per-operator rate limit before processing.
-        {
-            let mut rate = self
-                .rate_limit
-                .lock()
-                .map_err(|_| failure("Gateway lock unavailable"))?;
-            let rate = rate.as_mut().ok_or_else(|| failure("rate limiter unavailable"))?;
-            if !rate.allow(Instant::now()) {
-                return Err(failure(
-                    "Notification command rate-limited (max 10 per minute)",
-                ));
-            }
         }
         let target = if self.broadcast {
             "*".into()
@@ -154,11 +107,32 @@ impl CommandHandler for Handler {
             let runtime = runtime
                 .as_mut()
                 .ok_or_else(|| failure("Gateway is unloaded"))?;
-            match &request {
+            if !runtime.config().dynamic_notifications {
+                return Err(failure("Dynamic notifications are disabled"));
+            }
+            let mut sends = self
+                .sends
+                .lock()
+                .map_err(|_| failure("Rate limiter unavailable"))?;
+            let now = Instant::now();
+            while sends
+                .front()
+                .is_some_and(|sent| now.duration_since(*sent) >= NOTIFY_RATE_WINDOW)
+            {
+                sends.pop_front();
+            }
+            if sends.len() >= NOTIFY_RATE_LIMIT {
+                return Err(failure(
+                    "Notification commands are limited to 10 actions per minute",
+                ));
+            }
+            let queued = match &request {
                 Request::Show(request) => runtime.notify(&target, request),
                 Request::Hide(request) => runtime.dismiss_notification(&target, request),
             }
-            .map_err(|e| failure(&e))?
+            .map_err(|e| failure(&e))?;
+            sends.push_back(now);
+            queued
         };
         sender.send_message(TextComponent::text(&format!(
             "Badge action queued for {queued} Eagler connection(s)"

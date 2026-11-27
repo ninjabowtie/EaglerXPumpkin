@@ -5,6 +5,10 @@ Rust tests and live probe scripts remain in [`rust/tests`](../rust/tests).
 See the [testing guide](../docs/TESTING.md) for local checks and all live probe
 options, setup requirements and failure interpretation.
 
+The [November 27 release checks](results/2026-11-27-release-checks/README.md)
+record the tested binaries, simultaneous sessions and reconnects, host
+lifecycle checks, and package verification.
+
 ## Layout
 
 - [`results/`](results/): one folder per test run, containing JSON summaries,
@@ -39,10 +43,12 @@ python3 rust/tests/probe_compatibility.py --sustain --seconds 120 --reconnect \
 
 See the [recorded sustained run](results/2026-11-18-mixed-sustained/README.md).
 Choose a new folder name for each run. The runner saves a summary and per-client
-JSON/log files. See the [recorded mixed-client run](results/2026-11-18-mixed-clients/summary.json)
+JSON and log files. For custom ports, pass `--port` for the gateway and
+`--backend-port` for the gateway's configured backend. See the
+[recorded mixed-client run](results/2026-11-18-mixed-clients/summary.json)
 and [compatibility notes](compatibility/README.md) for the current evidence and limits.
 
-The recorded sustained run includes same-identity reconnects and a separate
+The November 18 sustained run includes same-identity reconnects and a separate
 follow-up listener-health phase. Its `environment.json` records tested script
 hashes and unknown component versions. Keep measured results and setup limits
 together; do not infer graphical support from a passing synthetic probe.

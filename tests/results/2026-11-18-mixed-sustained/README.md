@@ -1,5 +1,8 @@
 # Sustained mixed-client run and reconnects
 
+> This report describes a historical run. For the later local release
+> checks, see the [November 27, 2026 report](../2026-11-27-release-checks/README.md).
+
 Pass: 2026-11-18 UTC (2026-11-17 America/Los_Angeles). Four simulated clients
 ran concurrently for 120 seconds each, then disconnected and reconnected with
 the same identities. All eight cases passed login, teleport acknowledgement,

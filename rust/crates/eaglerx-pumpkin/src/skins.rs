@@ -178,12 +178,9 @@ impl SkinStore {
         self.players.insert(uuid, skin);
     }
 
+    #[cfg(target_os = "wasi")]
     pub fn len(&self) -> usize {
         self.players.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.players.is_empty()
     }
 
     pub fn get(&self, uuid: &[u8; 16]) -> Option<&PlayerSkin> {

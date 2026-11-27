@@ -18,6 +18,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8081)
+    parser.add_argument("--backend-port", type=int, default=25565,
+                        help="gateway's configured backend_port for the Gaius tunnel")
     parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--sustain", action="store_true")
@@ -31,7 +33,8 @@ def main():
     cases = [
         ("eagler-755", "probe_1_17.py", ["--name", "MatrixOld"]),
         ("eagler-777", "probe_26_3.py", ["--transport", "eagler", "--name", "MatrixEagler"]),
-        ("gaius-777", "probe_26_3.py", ["--transport", "gaius", "--name", "MatrixGaius"]),
+        ("gaius-777", "probe_26_3.py", ["--transport", "gaius", "--name", "MatrixGaius",
+                                      "--backend-port", str(args.backend_port)]),
         ("vanilla-777", "probe_26_3.py", ["--transport", "vanilla", "--name", "MatrixVanilla"]),
     ]
 
@@ -65,7 +68,8 @@ def main():
         if args.reconnect:
             results.extend(pool.map(lambda case: run(case, reconnect=True), cases))
     summary = dict(started_utc=started, finished_utc=datetime.now(timezone.utc).isoformat(),
-                   host=args.host, port=args.port, scope="simulated mixed-client sustained" if args.sustain else "simulated mixed-client smoke",
+                   host=args.host, port=args.port, backend_port=args.backend_port,
+                   scope="simulated mixed-client sustained" if args.sustain else "simulated mixed-client smoke",
                    requested_seconds=args.seconds, reconnect=args.reconnect,
                    cases=results)
     (args.output_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")

@@ -1,5 +1,8 @@
 # Eagler client investigation
 
+> This report describes a historical run. For the later local release
+> checks, see the [November 27, 2026 report](../../../../tests/results/2026-11-27-release-checks/README.md).
+
 The local test gateway rejected every protocol below 777 even with Multiversion
 installed. Its active `plugins/data/eaglerx-pumpkin/eagler.toml` had neither
 protocol bound, so its startup log correctly reported `MC protocols 777-777`.

@@ -8,15 +8,17 @@ mod session;
 mod skins;
 mod ui;
 
+#[cfg(target_os = "wasi")]
+mod admin_command;
+#[cfg(target_os = "wasi")]
+mod info_command;
 mod motd_icon;
 #[cfg(target_os = "wasi")]
 mod notification_command;
 #[cfg(target_os = "wasi")]
-mod info_command;
+mod reload_command;
 #[cfg(target_os = "wasi")]
 mod test_command;
-#[cfg(target_os = "wasi")]
-mod reload_command;
 
 /// The repository logo resized to 64x64 for Eagler server-list queries.
 pub const EAGLER_ICON: &[u8] = include_bytes!("../assets/motd-icon.png");
@@ -72,21 +74,17 @@ mod plugin {
             }
         }
         fn on_load(&self, context: Context) -> Result<(), String> {
-            if self.running.lock().map_err(|e| e.to_string())?.is_some() {
+            let mut running = self.running.lock().map_err(|e| e.to_string())?;
+            if running.is_some() {
                 return Err("plugin already loaded".into());
             }
             let path = PathBuf::from(context.get_data_folder()).join("eagler.toml");
             let config = Config::load(&path)?;
-            let dynamic_notifications = config.dynamic_notifications;
             let runtime = Arc::new(Mutex::new(Some(
                 Runtime::bind(config).map_err(|e| format!("listener failed: {e}"))?,
             )));
-            if dynamic_notifications {
-                crate::notification_command::register(&context, Arc::clone(&runtime))?;
-            }
-            crate::info_command::register(&context, Arc::clone(&runtime))?;
-            crate::test_command::register(&context, Arc::clone(&runtime))?;
-            crate::reload_command::register(&context, Arc::clone(&runtime))?;
+            crate::notification_command::register(&context, Arc::clone(&runtime))?;
+            crate::admin_command::register(&context, Arc::clone(&runtime), path)?;
             let task_runtime = Arc::clone(&runtime);
             let task = context.schedule_repeating_task(1, 1, move |_server| {
                 if let Ok(mut runtime) = task_runtime.lock()
@@ -95,7 +93,7 @@ mod plugin {
                     runtime.poll();
                 }
             });
-            *self.running.lock().map_err(|e| e.to_string())? = Some(Running { task, runtime });
+            *running = Some(Running { task, runtime });
             tracing::info!("EaglerXPumpkin loaded; scheduler listener active");
             Ok(())
         }

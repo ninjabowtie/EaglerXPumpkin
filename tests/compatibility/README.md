@@ -1,14 +1,12 @@
 # 1.17+ compatibility evidence
 
-A negotiated protocol is not a supported graphical client. This matrix keeps
-local client artifacts, simulated network probes and graphical acceptance
-separate. Dates in the evidence files are UTC (the 2026-11-18 run occurred on
-2026-11-17 in America/Los_Angeles).
+Protocol probes verify network behavior. Graphical acceptance requires playing
+with an exact client build. Dates in the evidence files use UTC.
 
 ## Client inventory
 
-[clients.json](clients.json) records exact SHA-256 hashes and byte sizes of
-available local HTML builds. The expected protocol comes from the advertised
+[clients.json](clients.json) records SHA-256 hashes and byte sizes from the
+November 18 inventory of local HTML builds. The expected protocol comes from the advertised
 Minecraft version; it has not been observed on the wire for these candidates.
 Upstream provenance and Eagler handshake versions remain to be captured.
 Do not redistribute the HTML files with this repository.
@@ -20,10 +18,15 @@ Do not redistribute the HTML files with this repository.
 | Gaius 26.2 portable v0.4.0-pre6 | 776 | `/tunnel` | Pending graphical verification |
 | Gaius 26.3 portable v0.4.0-c263 | 777 | `/tunnel` | Prior human play test documented in the project README; exact-file test date not recorded |
 
-The current session could not reach a browser host. No new graphical result or
-supported-version claim is inferred from these artifacts.
+Graphical verification of individual Eaglercraft artifacts remains pending.
 
 ## Recorded network results
+
+The [November 27 release checks](../results/2026-11-27-release-checks/README.md)
+passed 120-second concurrent sessions and same-identity reconnects for
+Eagler 755, Eagler 777, Gaius tunnel 777, and vanilla TCP 777. The run
+identified Pumpkin 0.2.2+26.3-26.60 and Multiversion 0.6.1 by binary hash.
+The final build also passed a mixed-client smoke run with reconnects.
 
 [2026-11-18 mixed run](../results/2026-11-18-mixed-clients/summary.json) ran four distinct offline
 identities simultaneously against the existing local gateway on port 8081:
@@ -47,13 +50,13 @@ The existing test installation is documented as Pumpkin 0.2.2+26.3-26.60 with
 Multiversion 0.6.1, routing `:8081 -> :25565 -> :25566`. The available startup
 log identifies that Pumpkin release; these probes do not query the running
 translation plugin's release, so its exact binary/version remains unconfirmed
-for this new run. The running gateway was not rebuilt/reloaded for the probes.
+for the November 18 run. The gateway was already installed when the probes ran.
 
 Separate negotiation checks passed: offering `755 776 777` selected `777`,
 offering `755 776` selected `776`, and offering `754` returned a mismatch
 advertising `755–777`.
 
-## Sustained sessions and reconnects
+## November 18 sustained sessions and reconnects
 
 The [two-minute run](../results/2026-11-18-mixed-sustained/README.md)
 passed four concurrent simulated clients (Eagler 755, Eagler 777, Gaius tunnel
@@ -81,9 +84,10 @@ output directory to preserve earlier evidence. The 1.17 probe only implements
 protocol 755 play packets; other versions are permitted for negotiation checks.
 Use `probe_26_3.py --transport vanilla` for the raw TCP gateway regression.
 Add `--sustain --seconds 120 --reconnect` to the mixed runner to repeat the
-recorded sustained/reconnect checks. The [testing guide](../../docs/TESTING.md)
-explains deadlines, backend-port assumptions, result formats and the separate
-health/fuzz phase.
+recorded sustained and reconnect checks. Set `--port` to the gateway port and
+`--backend-port` to its configured backend port when either differs from the
+default. The [testing guide](../../docs/TESTING.md) covers deadlines, result
+formats, and the separate listener checks.
 
 ## Graphical acceptance checklist
 

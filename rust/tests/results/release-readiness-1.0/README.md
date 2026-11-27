@@ -1,5 +1,8 @@
 # 1.0.0 release readiness assessment
 
+> This report describes a historical run. For the later local release
+> checks, see the [November 27, 2026 report](../../../../tests/results/2026-11-27-release-checks/README.md).
+
 **Verdict: NO-GO for a stable 1.0.0 release at commit `7ab70a8`.**
 The core gateway is a credible prerelease, with substantially improved automated
 coverage. This assessment reproduced a lifecycle failure in the current candidate
@@ -41,7 +44,7 @@ no fresh x86 host or graphical browser run is inferred from these results.
 
 ## Release blockers and material risks
 
-### R1 — Confirmed lifecycle failure with notifications enabled: fix before stable
+### R1 - Confirmed lifecycle failure with notifications enabled: fix before stable
 
 Reproduction against the exact candidate artifact in an isolated host:
 
@@ -71,7 +74,7 @@ Full server restart works in the fresh-start tests, but the documentation
 currently tells admins to reload as well as restart. Merely leaving the option
 false by default does not make the advertised enabled path stable.
 
-### R2 — Real-client compatibility evidence is insufficient for the advertised scope
+### R2 - Real-client compatibility evidence is insufficient for the advertised scope
 
 The strongest recorded graphical play result is Gaius 26.3 over `/tunnel`, on an
 earlier gateway build. That is valuable but does not verify graphical Eagler
@@ -92,7 +95,7 @@ keepalives and same-identity reconnects. Verify advertised optional UI and skins
 visually. For cross-version support, verify the actual translated client paths;
 otherwise label those combinations experimental and narrow the 1.0 claim.
 
-### R3 — Candidate sustained-load, memory and scheduler behavior are not established
+### R3 - Candidate sustained-load, memory and scheduler behavior are not established
 
 The recorded sustained mixed-client runs are 120 seconds with four simulated
 clients. The later concurrent malformed-input run is useful, but it used an
@@ -126,7 +129,7 @@ and concurrent malformed-input/slow-client checks, followed by a longer RC soak.
 Record peak/steady memory, tick rate, poll latency, disconnects and recovery.
 Reduce limits or add a global memory budget if measurements require it.
 
-### R4 — Distribution documentation and provenance need a release pass
+### R4 - Distribution documentation and provenance need a release pass
 
 The workflow copies only the Rust README, example config, license, WASM and
 release metadata into the ZIP. The README links to absent repository docs,
@@ -150,7 +153,7 @@ can fail because config parsing rejects unknown fields. Back up config as well
 as WASM. Test permission-cache behavior for a changed artifact hash, invalid
 config, occupied listen port, backend outage and recovery.
 
-### R5 — Security and deployment contract needs explicit sign-off
+### R5 - Security and deployment contract needs explicit sign-off
 
 Strengths: numeric loopback-only destinations, fixed tunnel backend port,
 per-address/global connection limits, timeouts, bounded message/queue sizes,
@@ -186,7 +189,7 @@ Audit database: 1533 advisories, commit
 [Full audit](dependency-audit.json),
 [official advisory](https://rustsec.org/advisories/RUSTSEC-2023-0089.html).
 
-### R6 — Automation, support promises and licensing remain release decisions
+### R6 - Automation, support promises and licensing remain release decisions
 
 Only a manual release workflow exists. It runs native Rust tests, native/WASI
 Clippy and a WASI build, but only the release-input Python tests; it does not run

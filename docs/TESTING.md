@@ -1,8 +1,8 @@
 # Testing and debugging
 
-Run the commands below from the repository root unless a command explicitly
-changes directory. Executable tests and probe tools live in `rust/`; reviewed
-results, logs, client inventories and debugging notes live in [`tests/`](../tests/README.md).
+Run the commands below from the repository root unless indicated otherwise.
+The Rust crates and probe scripts live in `rust/`. The
+[test evidence index](../tests/README.md) links to results and client inventories.
 
 ## Local checks without Pumpkin
 
@@ -11,30 +11,42 @@ Rust tests, including the integration tests that bind local loopback sockets:
 
 ```sh
 cd rust
+host_target=$(rustc -vV | sed -n 's/^host: //p')
 cargo fmt --all -- --check
-cargo test --workspace --target "$(rustc -vV | sed -n 's/^host: //p')"
-cargo clippy --workspace --all-targets \
-  --target "$(rustc -vV | sed -n 's/^host: //p')" -- -D warnings
+cargo test --locked --workspace --target "$host_target"
+cargo clippy --locked --workspace --all-targets --target "$host_target" -- -D warnings
+cargo clippy --locked --lib -p eaglerx-pumpkin --target wasm32-wasip2 -- -D warnings
 cd ..
-python3 -m unittest discover -s rust/tests -p 'test_*.py'
+python3 -m unittest discover -s rust/tests
+./rust/build.sh
 ```
 
-The last pre-push validation passed 50 Rust tests and 13 Python tests, plus
-formatting and Clippy, on the native aarch64 Linux host. Rust tests cover
-WebSocket/TCP framing, compression, configuration, runtime limits and protocol
-session behavior. Session regressions exercise every game protocol 755–777
-with compression disabled and thresholds of 1 and 256 bytes: handshake/Login
-Start injection, Login Acknowledged for 764+, profile-stage buffering and
-bidirectional relay. Malformed requests, backend login failures and unsupported
+The [November 27 release checks](../tests/results/2026-11-27-release-checks/README.md)
+passed 89 Rust tests and 13 Python tests on Apple Silicon macOS with Rust 1.100.0.
+Rust tests cover WebSocket and TCP framing, compression, configuration reload,
+runtime limits, and session behavior. Session regressions exercise game
+protocols 755 through 777 with compression disabled or with thresholds of 1
+and 256 bytes. Coverage includes handshake and Login Start injection, Login
+Acknowledged for protocol 764 and later, profile-stage buffering, and
+bidirectional relay. Malformed requests, backend login failures, and unsupported
 versions are covered separately. These simulated packets do not establish
 real-client gameplay compatibility for every admitted protocol.
 
 The `eagler-ws` frame codec micro-benchmark (`frame_codec_micro_benchmark`) times
 masked-client decoding and server-reply encoding for payloads from 64 B through
-256 KiB. It reports payload throughput and mean time per iteration, excluding
-network/backend work. Earlier recorded measurements timed decoding only.
-See the [dev review](../rust/tests/results/dev-review/README.md) for corrected
-validation results.
+256 KiB. It reports payload throughput and mean time per iteration. Two
+manual benchmarks measure coalesced WebSocket and Minecraft packet decoding.
+Run them separately from `rust/`.
+
+```sh
+host_target=$(rustc -vV | sed -n 's/^host: //p')
+cargo test --locked --release --workspace --target "$host_target" \
+  coalesced_batch_benchmark -- --ignored --nocapture
+```
+
+These timings cover codec work in memory. The
+[dev review](../rust/tests/results/dev-review/README.md) records an earlier
+benchmark and explains its scope.
 
 The real-socket integration suite also answers a static MOTD query over a live
 WebSocket and checks that the response carries the built-in EaglerXPumpkin
@@ -45,21 +57,21 @@ icon behaviour and the `motd_icon` override.
 
 Python tests cover release-input handling, deadline behavior, and rejection
 checks that distinguish a peer close from a timeout. They need no running
-server. The manual release workflow currently runs `test_release.py` and the
-Rust checks; it does not launch the live probes or the full Python test set.
+server. The manual release workflow runs the full Python suite and the Rust
+checks. Run the live probes separately against a Pumpkin instance.
 
 ## Live test setup
 
-Start the offline Pumpkin/gateway installation described in the
-[Multiversion setup](../rust/README.md#multiversion-companion-setup). The recorded
-mixed-version route is gateway `127.0.0.1:8081` → translation listener `:25565`
-→ Pumpkin `:25566`, with client protocols 755–777 enabled in the gateway.
+Start the offline Pumpkin and gateway installation described in the
+[Multiversion setup](../rust/README.md#multiversion-companion-setup). The
+default probe route is gateway `127.0.0.1:8081`, Multiversion on port 25565,
+and Pumpkin on port 25566. Enable client protocols 755 through 777 in the gateway.
 The 1.17 probe requires translation; standalone exact-777 mode cannot run it.
 
-The probes default to `--host 127.0.0.1 --port 8081`. Gaius tunnel control and
-vanilla login handshakes in the current probe tools use backend port 25565;
-changing the gateway port does not change that backend-port assumption.
-Use distinct `--name` values if launching individual probes concurrently.
+The probes default to `--host 127.0.0.1 --port 8081`. When the gateway's
+`backend_port` differs from 25565, pass it as `--backend-port` to the mixed
+runner or the individual Gaius probe. Use distinct `--name` values for
+concurrent individual probes.
 
 ## Individual protocol probes
 
@@ -104,7 +116,9 @@ python3 rust/tests/probe_compatibility.py --sustain --seconds 120 --reconnect \
 ```
 
 Choose a new directory for each invocation; the runner refuses an existing
-output directory. It starts four distinct offline identities concurrently:
+output directory. Set `--port` to the gateway port and `--backend-port` to the
+gateway's configured backend port when testing with custom ports. The runner
+starts four distinct offline identities concurrently:
 Eagler 755, Eagler 777, Gaius tunnel 777 and vanilla TCP 777. It saves per-case
 JSON/log files and `summary.json`, and exits nonzero on any failed case or
 process deadline. `--seconds` bounds each play phase after login.
@@ -139,22 +153,41 @@ static MOTD or an animation close age within that window for this health check.
 Allow for the gateway's per-address rate limit when increasing fuzz/query load;
 refused connections must not be mistaken for malformed-packet handling.
 
+## Pumpkin commands and notifications
+
+Use a separate loopback Pumpkin instance for reload and lifecycle checks.
+From its console, run `eaglerxpumpkin info`, `eaglerxpumpkin info stats`,
+`eaglerxpumpkin info config`, and `eaglerxpumpkin test`. Change a setting
+in `eagler.toml` and run `eaglerxpumpkin reload`. Confirm the setting took
+effect, then reconnect. Try a listener port occupied by another local service
+and verify the old listener and configuration stay active. Restore the config
+and confirm commands work after unloading and loading the plugin.
+
+Run the notification probe with a local Pumpkin binary and the built plugin.
+It creates a temporary host and world, exercises badge show, update and
+dismiss, and checks that an ordinary player cannot send or hide badges.
+
+```sh
+RUST_LOG=info python3 rust/tests/probe_notifications.py \
+  --pumpkin-binary /path/to/pumpkin-server \
+  --artifact rust/dist/EaglerXPumpkin.wasm \
+  --output-dir /tmp/NEW-badge-test
+```
+
 ## Evidence and outstanding checks
 
+- [November 27 release checks](../tests/results/2026-11-27-release-checks/README.md).
 - [Client inventory and compatibility matrix](../tests/compatibility/README.md).
 - [Mixed smoke results](../tests/results/2026-11-18-mixed-clients/README.md).
 - [120-second sessions, reconnects and follow-up health/fuzz results](../tests/results/2026-11-18-mixed-sustained/README.md).
 - [Run template](../tests/templates/run.md) for exact versions, source/binary
   hashes, configuration, commands, timestamps, failures and limitations.
 
-All four sustained cases passed 120 seconds and seven keepalive replies each;
-all four reconnects passed. The follow-up passed four MOTD queries and ten
-malformed attempts across all six vectors. The running gateway was not rebuilt
-for these probes, and the exact running translator release/binary was not
-re-established. Preserve those limits when citing the results.
+The November 27 run identified the gateway, Pumpkin and Multiversion binaries
+by SHA-256. The November 18 run also passed a separate listener phase with
+four MOTD queries and ten malformed attempts across all six vectors. That
+earlier run did not record the translator binary in use.
 
-Graphical verification of older clients remains open: browser access was
-unavailable during these runs. World rendering, inventory, block/entity
-interaction, skins and optional UI are not established by synthetic probes.
-Longer measurements, fuzzing during mixed play, golden captures and a real
-Java-client regression remain on the [roadmap](PUMPKIN_PORT_PLAN.md).
+Graphical verification of individual Eaglercraft builds remains open. The
+[roadmap](PUMPKIN_PORT_PLAN.md) tracks world rendering, interaction, skins,
+optional UI, longer measurements, golden captures, and graphical Java checks.

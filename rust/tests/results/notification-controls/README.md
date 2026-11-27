@@ -1,5 +1,8 @@
 # Notification controls: local implementation and host validation
 
+> This report describes a historical run. For the later local release
+> checks, see the [November 27, 2026 report](../../../../tests/results/2026-11-27-release-checks/README.md).
+
 The local changes add dismissal by badge ID, four original Eagler priorities
 (low, normal, higher, highest), and silent alerts. Both static welcome messages
 and dynamic alerts now share a structured encoder instead of patching offsets

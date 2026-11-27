@@ -1,5 +1,8 @@
 # Local codebase sweep
 
+> This report describes a historical run. For the later local release
+> checks, see the [November 27, 2026 report](../../../../tests/results/2026-11-27-release-checks/README.md).
+
 Reviewed the Rust gateway, WebSocket codec, Minecraft framing/compression,
 session negotiation, skin/UI/notification helpers, configuration/address policy,
 plugin/native entrypoints, and supporting probes/release tooling against
