@@ -17,7 +17,7 @@ const MAX_TUNNEL_FRAME: usize = 1024 * 1024; // 1 MB per tunnel binary frame
 /// Traffic resets only the inactivity timer; a partial handshake cannot extend
 /// its absolute deadline by dripping bytes. Raw relays and animated queries
 /// are exempt from the handshake deadline, but still have an inactivity limit.
-fn connection_timed_out(cfg: &Config, age: Duration, idle: Duration, handshaking: bool) -> bool {
+pub(crate) fn connection_timed_out(cfg: &Config, age: Duration, idle: Duration, handshaking: bool) -> bool {
     idle >= Duration::from_secs(cfg.idle_timeout_secs)
         || handshaking && age >= Duration::from_secs(cfg.handshake_timeout_secs)
 }
@@ -134,20 +134,20 @@ impl Stats {
 
 /// Per-source-address accept limit over a rolling window. Rejected attempts are
 /// counted by [`Stats`], not here, and the map is pruned opportunistically.
-struct RateLimit {
+pub(crate) struct RateLimit {
     limit: u32,
     clients: HashMap<IpAddr, VecDeque<Instant>>,
 }
 
 impl RateLimit {
-    fn new(per_minute: u32) -> Self {
+    pub fn new(per_minute: u32) -> Self {
         Self {
             limit: per_minute,
             clients: HashMap::new(),
         }
     }
 
-    fn allow(&mut self, ip: IpAddr, now: Instant) -> bool {
+    pub fn allow(&mut self, ip: IpAddr, now: Instant) -> bool {
         if self.limit == 0 {
             return true;
         }
@@ -705,6 +705,81 @@ impl Runtime {
         self.listener.local_addr()
     }
     /// One bounded scheduler invocation. All sockets retain partial I/O state.
+    /// Returns a reference to the loaded configuration.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Returns the number of connections (handshaking + playing + tunnel).
+    pub fn connection_count(&self) -> usize {
+        self.connections.len()
+    }
+
+    /// Returns the number of connections actively playing (fully logged in).
+    pub fn playing_count(&self) -> usize {
+        self.connections.iter().filter(|c| c.session.is_playing()).count()
+    }
+
+    /// Returns the total queued bytes across all connections' send queues.
+    pub fn total_queued_bytes(&self) -> usize {
+        self.current_memory()
+    }
+
+    /// Returns accepted connection count.
+    pub fn accepted(&self) -> u64 {
+        self.stats.accepted
+    }
+
+    /// Returns closed connection count.
+    pub fn closed(&self) -> u64 {
+        self.stats.closed
+    }
+
+    /// Returns refused connection count (max_connections reached).
+    pub fn refused(&self) -> u64 {
+        self.stats.refused
+    }
+
+    /// Returns connections filtered by IP policy.
+    pub fn filtered(&self) -> u64 {
+        self.stats.filtered
+    }
+
+    /// Returns connections rate-limited (connections/minute exceeded).
+    pub fn rate_limited(&self) -> u64 {
+        self.stats.rate_limited
+    }
+
+    /// Returns peak concurrent connections observed.
+    pub fn peak_connections(&self) -> usize {
+        self.stats.peak_connections
+    }
+
+    /// Returns peak concurrent playing players observed.
+    pub fn peak_playing(&self) -> usize {
+        self.stats.peak_playing
+    }
+
+    /// Returns the number of unique active players (by username).
+    pub fn active_players(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self
+            .connections
+            .iter()
+            .filter(|c| c.session.is_playing())
+            .filter_map(|c| {
+                let uname = c.session.username();
+                if uname.is_empty() {
+                    c.session.handshake_username()
+                } else {
+                    Some(uname)
+                }
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
     pub fn poll(&mut self) {
         let now = Instant::now();
         match self.listener.accept() {

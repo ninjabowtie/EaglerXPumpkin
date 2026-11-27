@@ -14,7 +14,7 @@ use std::collections::HashMap;
 pub const SKIN_BYTES: usize = 12288;
 pub const CAPE_BYTES: usize = 1173;
 pub const INJECTED_PACKET: u8 = 0xEE;
-const MAX_PLAYERS: usize = 1024;
+pub const MAX_PLAYERS: usize = 1024;
 const MAX_PRESET: i32 = 31;
 
 const PACKET_MY_SKIN_PRESET: u8 = 0x01;
@@ -163,7 +163,7 @@ fn convert_v3_to_v4(v3: &[u8]) -> Vec<u8> {
 /// Connected players' textures, keyed by offline UUID.
 #[derive(Default)]
 pub struct SkinStore {
-    players: HashMap<[u8; 16], PlayerSkin>,
+    pub(crate) players: HashMap<[u8; 16], PlayerSkin>,
 }
 
 impl SkinStore {
@@ -176,6 +176,14 @@ impl SkinStore {
             }
         }
         self.players.insert(uuid, skin);
+    }
+
+    pub fn len(&self) -> usize {
+        self.players.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.players.is_empty()
     }
 
     pub fn get(&self, uuid: &[u8; 16]) -> Option<&PlayerSkin> {

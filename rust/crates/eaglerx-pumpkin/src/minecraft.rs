@@ -97,6 +97,14 @@ pub struct Codec {
     pub compression: Option<usize>,
 }
 impl Codec {
+    pub fn new(compression: Option<usize>) -> Self {
+        Self {
+            input: Vec::new(),
+            offset: 0,
+            compression,
+        }
+    }
+
     pub fn push(&mut self, bytes: &[u8]) -> Result<()> {
         if self.input.len() - self.offset + bytes.len() > MAX_PACKET + 65536 {
             return Err("backend receive buffer too large".into());

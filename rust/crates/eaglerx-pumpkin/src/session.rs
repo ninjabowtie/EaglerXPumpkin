@@ -15,7 +15,7 @@ use std::{
 };
 
 #[derive(Debug, PartialEq, Eq)]
-enum Stage {
+pub(crate) enum Stage {
     Version,
     Request,
     BackendLogin,
@@ -28,16 +28,16 @@ enum Stage {
 /// EaglerMOTDConnectionUpdater. The poll loop replaces its tick timer: each
 /// poll cycles to the next frame once the interval has elapsed and
 /// force-closes the query connection after the max age.
-struct MotdAnim {
+pub(crate) struct MotdAnim {
+    pub(crate) started: Instant,
     frame: usize,
     interval: Duration,
     close_after: Duration,
-    started: Instant,
     next_frame: Instant,
 }
 
 pub struct Session {
-    stage: Stage,
+    pub(crate) stage: Stage,
     version: u16,
     protocol: u16,
     username: String,
@@ -48,7 +48,7 @@ pub struct Session {
     profile_bytes: usize,
     player_skin: PlayerSkin,
     capabilities: u32,
-    motd: Option<MotdAnim>,
+    pub(crate) motd: Option<MotdAnim>,
     stalled: Vec<Vec<u8>>,
     stalled_bytes: usize,
     pub client_output: Vec<Message>,
@@ -124,7 +124,7 @@ fn optional_capabilities(cfg: &Config) -> u32 {
 
 /// Display names for the accepted Minecraft protocol range. Protocols outside
 /// the table label by number alone.
-fn minecraft_protocol_name(protocol: u16) -> Option<&'static str> {
+pub(crate) fn minecraft_protocol_name(protocol: u16) -> Option<&'static str> {
     match protocol {
         755 => Some("1.17"),
         756 => Some("1.17.1"),
@@ -177,7 +177,7 @@ fn mismatch_message(min: u16, max: u16) -> String {
 /// this server speaks, the accepted Minecraft protocols (min and max when they
 /// differ), and the actionable message. Ported from
 /// WebSocketEaglerInitialHandler's incompatibility reply.
-fn mismatch_packet(cfg: &Config) -> Vec<u8> {
+pub(crate) fn mismatch_packet(cfg: &Config) -> Vec<u8> {
     let (min, max) = cfg.minecraft_protocol_range();
     let mut packet = vec![3];
     packet.extend_from_slice(&1u16.to_be_bytes()); // supported Eagler versions
@@ -279,8 +279,18 @@ impl Session {
         let frame = anim.frame;
         self.send_motd(cfg, online, frame);
     }
-    pub fn uuid(&self) -> [u8; 16] {
+pub fn uuid(&self) -> [u8; 16] {
         self.uuid
+    }
+
+    /// Returns the logged-in username, or None if not yet authenticated.
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
+    /// Returns the handshake (nickname) username, or None.
+    pub fn handshake_username(&self) -> Option<&str> {
+        self.handshake_username.as_deref()
     }
     pub fn fail(&mut self, reason: &str) {
         if self.closing {

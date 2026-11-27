@@ -11,6 +11,12 @@ mod ui;
 mod motd_icon;
 #[cfg(target_os = "wasi")]
 mod notification_command;
+#[cfg(target_os = "wasi")]
+mod info_command;
+#[cfg(target_os = "wasi")]
+mod test_command;
+#[cfg(target_os = "wasi")]
+mod reload_command;
 
 /// The repository logo resized to 64x64 for Eagler server-list queries.
 pub const EAGLER_ICON: &[u8] = include_bytes!("../assets/motd-icon.png");
@@ -78,6 +84,9 @@ mod plugin {
             if dynamic_notifications {
                 crate::notification_command::register(&context, Arc::clone(&runtime))?;
             }
+            crate::info_command::register(&context, Arc::clone(&runtime))?;
+            crate::test_command::register(&context, Arc::clone(&runtime))?;
+            crate::reload_command::register(&context, Arc::clone(&runtime))?;
             let task_runtime = Arc::clone(&runtime);
             let task = context.schedule_repeating_task(1, 1, move |_server| {
                 if let Ok(mut runtime) = task_runtime.lock()
