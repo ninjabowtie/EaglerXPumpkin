@@ -1016,7 +1016,16 @@ mod tests {
         })
         .unwrap();
         let _peer = TcpStream::connect(runtime.local_addr().unwrap()).unwrap();
-        runtime.poll();
+        // A nonblocking listener can miss a just-finished connect() on the
+        // first poll; production polls continuously, so keep polling until the
+        // budget-refusal is recorded.
+        for _ in 0..200 {
+            if runtime.refused() >= 1 {
+                break;
+            }
+            runtime.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(runtime.refused(), 1);
         assert_eq!(runtime.connection_count(), 0);
     }

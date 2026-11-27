@@ -6,6 +6,16 @@ This release is a **stable release** of the EaglerXPumpkin WebSocket gateway for
 Pumpkin Minecraft 26.3. It includes security hardening, performance corrections,
 and a comprehensive audit of the codebase.
 
+This cycle hardened the release for GA by (1) eliminating test flakiness — two
+`Runtime::bind()` acceptance tests could lose a just-finished connect() to the
+nonblocking listener's backlog on a single poll, so they now poll repeatedly like
+production's continuous scheduler loop; (2) fixing two `clippy -D warnings`
+failures that would break the release build (dead `SkinStore` accessors and a
+`manual_contains` lint); (3) strengthening the WebSocket opening-handshake
+validation (strict request-line and RFC header token/value checks, rejecting
+`transfer-encoding` and requiring `content-length: 0`); and (4) consolidating the
+gateway admin commands under a single permission tree.
+
 ## Security Audit Results
 
 ### Findings: No Critical or High Vulnerabilities
@@ -70,7 +80,7 @@ and a comprehensive audit of the codebase.
 
 ## Testing Results
 
-- **75 tests passing** (65 unit + 9 integration + 1 native CLI)
+- **89 tests passing** (79 unit + 9 integration + 1 native CLI)
 - **0 test failures**
 - **0 clippy warnings**
 - **Full protocol coverage** (755-777) with and without compression thresholds
