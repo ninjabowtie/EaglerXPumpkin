@@ -338,17 +338,27 @@ Clients negotiate notification support on reconnect. The following commands
 require the feature to be enabled and share a limit of 10 actions per minute:
 
 ```text
-eaglernotify <exact_username|*> <notification JSON>
-eaglernotifyhide <exact_username|*> {"id":"badge ID"}
+eaglernotify <players> <message>
+eaglernotifyhide <players> [badge ID]
 ```
 
 From the server console (use `/` before the command in game):
 
 ```text
-eaglernotify * {"id":"maintenance","title":"Server maintenance","body":"Restart in five minutes","source":"Admin","hide_after_secs":15,"expire_after_secs":300}
+eaglernotify @a Restart in five minutes
+eaglernotify PlayerName Your reward is ready
+eaglernotifyhide @a
+```
+
+Plain messages send an Eagler badge with the ID `server` to clients that
+negotiated badges. Omitting the ID when hiding a badge uses `server`. For
+custom titles, IDs, timing, or priority, the commands also accept JSON.
+
+```text
+eaglernotify @a {"id":"maintenance","title":"Server maintenance","body":"Restart in five minutes","source":"Admin","hide_after_secs":15,"expire_after_secs":300}
 eaglernotify PlayerName {"id":"reward","title":"Quest complete!","body":"Your reward is ready."}
-eaglernotify * {"id":"maintenance","title":"Maintenance postponed","body":"Keep playing!","priority":"higher","silent":true}
-eaglernotifyhide * {"id":"maintenance"}
+eaglernotify @a {"id":"maintenance","title":"Maintenance postponed","body":"Keep playing!","priority":"higher","silent":true}
+eaglernotifyhide @a maintenance
 ```
 
 The permission node is `eaglerx-pumpkin:command.notify`, granted by default to
@@ -372,11 +382,12 @@ IDs coexist. IDs are 1–64 UTF-8 bytes. Serialized text components must fit
 255 bytes for title/source and 32767 bytes for body. The command JSON is capped
 at 65536 bytes. Hide time must be positive and cannot exceed expiration.
 
-Recipients are connected Eagler V5 sessions that negotiated notifications.
-`*` broadcasts; usernames are exact and case-sensitive. Gaius tunnels, raw Java
+Badge recipients are connected Eagler V5 sessions that negotiated notifications.
+Pumpkin resolves player names and Minecraft selectors such as `@a`, `@s`,
+`@p`, and `@a[tag=staff]` against players on the host. Gaius tunnels, raw Java
 connections, unsupported clients and closing connections are skipped. Full send
-queues are skipped and logged. Feedback reports **queued connections**, not
-client acknowledgements. Offline alerts are not retained or replayed on login.
+queues are skipped and logged. Feedback reports badge queue counts. Offline
+alerts are not retained or replayed on login.
 
 Native embedders can call `Runtime::notify(target, &Notification)` using the
 same validated request type in `eaglerx_pumpkin::notifications`. The native CLI
@@ -395,9 +406,7 @@ This starts a separate Pumpkin world/backend and gateway on loopback ports,
 checks console show/dismiss/broadcast commands with a simulated capable client,
 checks non-operator rejection, and shuts the child server down. It needs a new
 output directory and saves a console log plus `result.json`. It does not modify
-the installed server. Optional `--backend-port` uses an existing offline 777
-backend and skips the isolated-backend permission check. Graphical rendering
-still requires a real Eagler client.
+the installed server. Graphical rendering still requires a real Eagler client.
 
 ## Development and verification
 

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Test WASI notification commands in an isolated Pumpkin host.
 
-Uses the isolated host as its offline protocol-777 backend by default.
-Optionally route through an existing backend with --backend-port.
+Uses the isolated host as its offline protocol-777 backend.
 Creates a NEW output directory with an isolated world/config, launches Pumpkin,
 and stops only that child process. Does not replace installed plugins.
 """
@@ -61,7 +60,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pumpkin-binary", type=Path, required=True)
     parser.add_argument("--artifact", type=Path, default=Path("dist/EaglerXPumpkin.wasm"))
-    parser.add_argument("--backend-port", type=int)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
     binary = args.pumpkin_binary.resolve(strict=True)
@@ -81,9 +79,8 @@ def main():
     }}}))
     port = unused_port()
     java_port = unused_port()
-    backend_port = args.backend_port or java_port
     (data / "eagler.toml").write_text(
-        f'listen_address = "127.0.0.1"\nlisten_port = {port}\nbackend_port = {backend_port}\n'
+        f'listen_address = "127.0.0.1"\nlisten_port = {port}\nbackend_port = {java_port}\n'
         'dynamic_notifications = true\nconnections_per_minute = 0\n')
     (root / "pumpkin.toml").write_text(
         f'[networking.java]\naddress = "127.0.0.1:{java_port}"\nonline_mode = false\nencryption = false\n'
@@ -109,6 +106,7 @@ def main():
                 raise RuntimeError("isolated Pumpkin startup deadline exceeded")
             client = Client("127.0.0.1", port)
             login(client, "BadgeProbe")
+            client.receive()  # Wait for play before resolving players on the host.
 
             def command(text):
                 process.stdin.write(text + "\n")
@@ -124,36 +122,47 @@ def main():
             command('eaglernotifyhide BadgeProbe {"id":"test"}')
             hide = receive_badge(client, 0x20)
             assert hide == b"\xee\x20" + show[2:18], "show/hide UUID mismatch"
-            command('eaglernotify * {"id":"test","title":"Updated","priority":"low"}')
+            command('eaglernotify @a {"id":"test","title":"Updated","priority":"low"}')
             updated = receive_badge(client, 0x1f)
             assert updated[2:18] == show[2:18], "badge update changed identity"
-            permission_checked = False
-            if args.backend_port is None:
-                # This player is a non-operator on the isolated backend. Both
-                # commands must produce feedback without emitting badge packets.
-                for denied in [
-                    'eaglernotify * {"title":"Unauthorized"}',
-                    'eaglernotifyhide * {"id":"test"}',
-                ]:
-                    client.send(b"\x07" + text(denied))
-                    deadline = time.monotonic() + 2
-                    feedback = False
-                    while time.monotonic() < deadline:
-                        client.sock.settimeout(max(0.01, deadline - time.monotonic()))
-                        try:
-                            packet = client.receive()
-                        except socket.timeout:
-                            break
-                        assert packet[:2] not in [b"\xee\x1f", b"\xee\x20"], "non-operator command emitted badge"
-                        kind, offset = read_vi(packet)
-                        if kind == 124:
-                            feedback = True
-                        elif kind == 45:
-                            client.send(b"\x1c" + packet[offset:])
-                    assert feedback, "denied command produced no feedback"
-                permission_checked = True
+            command("eaglernotify @a[name=BadgeProbe] Hello from the test server")
+            plain = receive_badge(client, 0x1f)
+            length, offset = read_vi(plain, 18)
+            assert json.loads(plain[offset:offset + length])["text"] == "Hello from the test server"
+            command("eaglernotifyhide @a")
+            assert receive_badge(client, 0x20) == b"\xee\x20" + plain[2:18]
+            command("eaglernotifyhide BadgeProbe test")
+            assert receive_badge(client, 0x20) == b"\xee\x20" + show[2:18]
+            # This player is a non-operator on the isolated backend. Both
+            # commands must produce feedback without emitting badge packets.
+            for denied in [
+                'eaglernotify @a {"title":"Unauthorized"}',
+                'eaglernotifyhide @a {"id":"test"}',
+            ]:
+                client.send(b"\x07" + text(denied))
+                deadline = time.monotonic() + 2
+                feedback = False
+                while time.monotonic() < deadline:
+                    client.sock.settimeout(max(0.01, deadline - time.monotonic()))
+                    try:
+                        packet = client.receive()
+                    except socket.timeout:
+                        break
+                    assert packet[:2] not in [b"\xee\x1f", b"\xee\x20"], "non-operator command emitted badge"
+                    kind, offset = read_vi(packet)
+                    if kind == 124:
+                        feedback = True
+                    elif kind == 45:
+                        client.send(b"\x1c" + packet[offset:])
+                assert feedback, "denied command produced no feedback"
+            command("op BadgeProbe")
+            for selector in ("@s", "@p", "@r"):
+                client.send(b"\x07" + text(f"eaglernotify {selector} Selector check"))
+                assert receive_badge(client, 0x1f)[2:18] == plain[2:18]
             result.update(passed=True, checks=["command registration", "capability negotiation",
-                "targeted highest/silent alert", "dismissal by ID", "broadcast update preserves badge UUID"], non_operator_permissions_checked=permission_checked)
+                "targeted highest/silent alert", "dismissal by ID", "broadcast update preserves badge UUID",
+                "plain-text broadcast and dismissal", "filtered and in-game selectors"],
+                non_operator_permissions_checked=True)
         except Exception as error:
             result["error"] = str(error)
             raise

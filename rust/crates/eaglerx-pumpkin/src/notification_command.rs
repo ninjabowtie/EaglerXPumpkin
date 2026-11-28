@@ -1,7 +1,7 @@
 //! Pumpkin command adapter. Host permission checks happen before dispatch;
 //! recheck the same permission before touching gateway state.
 use crate::{
-    notifications::{DismissNotification, Notification},
+    notifications::{DEFAULT_BADGE_ID, DismissNotification, Notification, validate_target},
     runtime::Runtime,
 };
 use pumpkin_plugin_api::{
@@ -40,31 +40,38 @@ pub fn register(context: &Context, runtime: Arc<Mutex<Option<Runtime>>>) -> Resu
     }
     let sends = Arc::new(Mutex::new(VecDeque::new()));
     for (name, dismiss) in [("eaglernotify", false), ("eaglernotifyhide", true)] {
-        let command = Command::new(
-            &[name.into()],
-            "Control an Eagler badge: <username|*> <JSON>",
-        );
-        let make_json = |broadcast| {
-            CommandNode::argument("notification", &ArgumentType::String(StringType::Greedy))
-                .execute(Handler {
-                    runtime: Arc::clone(&runtime),
-                    dismiss,
-                    broadcast,
-                    sends: Arc::clone(&sends),
-                })
+        let (usage, argument) = if dismiss {
+            ("Hide an Eagler badge: <players> [badge ID]", "badge_id")
+        } else {
+            ("Show an Eagler badge: <players> <message>", "message")
         };
-        let broadcast = CommandNode::literal("*").then(make_json(true));
-        let target = CommandNode::argument("target", &ArgumentType::String(StringType::SingleWord))
-            .then(make_json(false));
-        context.register_command(command.then(broadcast).then(target), PERMISSION);
+        let handler = || Handler {
+            runtime: Arc::clone(&runtime),
+            dismiss,
+            argument,
+            sends: Arc::clone(&sends),
+        };
+        let target = CommandNode::argument("target", &ArgumentType::Players);
+        let target = if dismiss {
+            target.execute(handler())
+        } else {
+            target
+        };
+        let command = Command::new(&[name.into()], usage).then(
+            target.then(
+                CommandNode::argument(argument, &ArgumentType::String(StringType::Greedy))
+                    .execute(handler()),
+            ),
+        );
+        context.register_command(command, PERMISSION);
     }
 
     Ok(())
 }
 
 struct Handler {
-    broadcast: bool,
     dismiss: bool,
+    argument: &'static str,
     runtime: Arc<Mutex<Option<Runtime>>>,
     sends: Arc<Mutex<VecDeque<Instant>>>,
 }
@@ -83,22 +90,21 @@ impl CommandHandler for Handler {
         if !sender.has_permission(&server, PERMISSION) {
             return Err(CommandError::PermissionDenied);
         }
-        let target = if self.broadcast {
-            "*".into()
-        } else if let Arg::Simple(target) = args.get_value("target") {
-            target
-        } else {
-            return Err(failure("Expected username or *"));
+        let Arg::Players(players) = args.get_value("target") else {
+            return Err(failure("Expected a player name or selector"));
         };
-        let Arg::Simple(json) = args.get_value("notification") else {
-            return Err(failure("Expected notification JSON"));
+        let targets: Vec<_> = players
+            .iter()
+            .map(|player| player.get_name())
+            .filter(|name| name != "*" && validate_target(name).is_ok())
+            .collect();
+        let input = match args.get_value(self.argument) {
+            Arg::Simple(input) => input,
+            _ => String::new(),
         };
-        let request = if self.dismiss {
-            Request::Hide(DismissNotification::from_json(&json).map_err(|e| failure(&e))?)
-        } else {
-            Request::Show(Notification::from_json(&json).map_err(|e| failure(&e))?)
-        };
-        // Release the lock before invoking host feedback APIs.
+        let input = input.trim();
+        let request = Request::parse(input, self.dismiss).map_err(|e| failure(&e))?;
+        // Release the locks before sending host feedback.
         let queued = {
             let mut runtime = self
                 .runtime
@@ -126,11 +132,16 @@ impl CommandHandler for Handler {
                     "Notification commands are limited to 10 actions per minute",
                 ));
             }
-            let queued = match &request {
-                Request::Show(request) => runtime.notify(&target, request),
-                Request::Hide(request) => runtime.dismiss_notification(&target, request),
-            }
-            .map_err(|e| failure(&e))?;
+            let queued = targets
+                .iter()
+                .try_fold(0, |queued, target| {
+                    match &request {
+                        Request::Show(request) => runtime.notify(target, request),
+                        Request::Hide(request) => runtime.dismiss_notification(target, request),
+                    }
+                    .map(|count| queued + count)
+                })
+                .map_err(|e| failure(&e))?;
             sends.push_back(now);
             queued
         };
@@ -144,4 +155,34 @@ impl CommandHandler for Handler {
 enum Request {
     Show(Notification),
     Hide(DismissNotification),
+}
+
+impl Request {
+    fn parse(input: &str, dismiss: bool) -> Result<Self, String> {
+        if dismiss {
+            let request = if input.starts_with('{') {
+                DismissNotification::from_json(input)?
+            } else {
+                let id = if input.is_empty() {
+                    DEFAULT_BADGE_ID
+                } else {
+                    input
+                };
+                crate::notifications::validate_id(id)?;
+                DismissNotification { id: id.into() }
+            };
+            return Ok(Self::Hide(request));
+        }
+        let request = if input.starts_with('{') {
+            Notification::from_json(input)?
+        } else {
+            let request = Notification {
+                body: input.into(),
+                ..Notification::default()
+            };
+            request.validate()?;
+            request
+        };
+        Ok(Self::Show(request))
+    }
 }

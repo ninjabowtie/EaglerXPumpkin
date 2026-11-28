@@ -3,6 +3,8 @@
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 
+pub(crate) const DEFAULT_BADGE_ID: &str = "server";
+
 /// Eagler's four badge priorities, encoded in the notification flags.
 #[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -32,7 +34,7 @@ pub struct Notification {
 impl Default for Notification {
     fn default() -> Self {
         Self {
-            id: "server".into(),
+            id: DEFAULT_BADGE_ID.into(),
             title: String::new(),
             body: String::new(),
             source: "EaglerXPumpkin".into(),
