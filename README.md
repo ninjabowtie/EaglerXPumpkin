@@ -67,9 +67,9 @@ workflow** on `main`. Enter a version and select a channel.
 
 | Version input | Channel | Release tag |
 | --- | --- | --- |
-| `0.2.0` | stable | `v0.2.0` |
-| `0.2.0` | beta | `v0.2.0-beta.1` |
-| `0.2.0-alpha.2` | alpha | `v0.2.0-alpha.2` |
+| `1.0.0` | stable | `v1.0.0` |
+| `1.0.0` | beta | `v1.0.0-beta.1` |
+| `1.0.0-alpha.2` | alpha | `v1.0.0-alpha.2` |
 
 The workflow runs the Python suite, Rust tests, formatting checks, and native
 and WASI Clippy before building. Live Pumpkin and client checks run separately.
