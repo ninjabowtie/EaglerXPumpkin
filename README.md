@@ -91,4 +91,4 @@ The Eagler handshake is ported from
 See [LICENSE](LICENSE) and the ported sources for copyright and license notices.
 The former Java/Paper implementation is available in Git history.
 
-Made with the help of artificial intelligence.
+This project is made with the help of artificial intelligence.
